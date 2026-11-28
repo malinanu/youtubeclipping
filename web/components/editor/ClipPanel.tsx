@@ -1,7 +1,26 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Crosshair, Download, FileText, Film, Loader2, Play, Save, Send, Sparkles, Trash2, Type, X } from "lucide-react";
+import {
+  Captions,
+  ChevronDown,
+  Clock,
+  Crop,
+  Crosshair,
+  Download,
+  FileText,
+  Film,
+  Loader2,
+  Play,
+  Save,
+  Scissors,
+  Send,
+  Sparkles,
+  Trash2,
+  Type,
+  X,
+} from "lucide-react";
+import { Section } from "@/components/editor/Section";
 import { ClipDetailsTab, detailsReady, hashtagLine } from "@/components/editor/ClipDetailsTab";
 import { api, type Aspect, type CaptionStyle, type Clip, type Integration, type Publication, type TrackState, type Word } from "@/lib/api";
 import { ProgressBar, StatusBadge } from "@/components/Shell";
@@ -82,7 +101,8 @@ export function ClipPanel({
       /* storage unavailable */
     }
   };
-  const dirty = JSON.stringify(stripState(draft)) !== JSON.stringify(stripState(saved));
+  const dirty = isDirty(draft, saved);
+  const [whyOpen, setWhyOpen] = useState(false);
   const set = (patch: Partial<Clip>) => onDraft({ ...draft, ...patch });
   const rendering = saved.status === "queued" || saved.status === "rendering";
   const tracked = (saved.cropTrack?.length ?? 0) > 0;
@@ -144,7 +164,7 @@ export function ClipPanel({
   const ready = detailsReady(draft);
   return (
     <div className="flex flex-col">
-      <div className="space-y-4 p-3">
+      <div className="sticky top-0 z-10 space-y-2 border-b border-line bg-panel px-3 pb-3 pt-2">
         <div className="flex items-center gap-2">
           <StatusBadge status={saved.status} />
           {saved.source === "ai" && (
@@ -153,212 +173,238 @@ export function ClipPanel({
             </span>
           )}
           {dirty && <span className="text-[11px] text-amber-300">● Unsaved</span>}
+          {saved.aiReason && (
+            <button className="flex items-center gap-0.5 text-[11px] text-muted hover:text-white" onClick={() => setWhyOpen((v) => !v)} aria-expanded={whyOpen}>
+              Why AI picked this <ChevronDown size={12} className={cn("transition-transform", whyOpen && "rotate-180")} />
+            </button>
+          )}
           <span className="ml-auto font-mono text-xs text-muted">{dur.toFixed(1)}s</span>
         </div>
-        {saved.aiReason && <p className="rounded-md bg-panel2 p-2 text-xs text-muted">{saved.aiReason}</p>}
+        {whyOpen && saved.aiReason && <p className="rounded-md bg-panel2 p-2 text-xs text-muted">{saved.aiReason}</p>}
 
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-panel2 p-1" role="tablist" aria-label="Clip sections">
+        <div className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-bg p-1" role="tablist" aria-label="Clip sections">
           {(
             [
-              ["edit", "Edit", null],
-              ["details", "Details", ready ? "bg-emerald-400" : "bg-amber-300"],
-              ["export", "Export", saved.hasOutput ? "bg-emerald-400" : null],
-            ] as [Tab, string, string | null][]
-          ).map(([t, label, dot]) => (
+              ["edit", "Edit", Scissors, null],
+              ["details", "Details", FileText, ready ? "bg-emerald-400" : "bg-amber-300"],
+              ["export", "Export", Download, saved.hasOutput ? "bg-emerald-400" : null],
+            ] as [Tab, string, typeof Scissors, string | null][]
+          ).map(([t, label, Icon, dot]) => (
             <button
               key={t}
               role="tab"
               aria-selected={tab === t}
               className={cn(
-                "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-sm transition-colors",
-                tab === t ? "bg-bg font-medium text-white shadow" : "text-muted hover:text-white",
+                "flex items-center justify-center gap-1.5 rounded-md py-2 text-sm transition-colors",
+                tab === t ? "bg-accent font-semibold text-white" : "text-muted hover:bg-panel2 hover:text-white",
               )}
               onClick={() => setTab(t)}
             >
+              <Icon size={14} aria-hidden />
               {label}
-              {dot && <span className={cn("h-1.5 w-1.5 rounded-full", dot)} aria-hidden />}
+              {dot && <span className={cn("h-1.5 w-1.5 rounded-full", dot)} aria-label={t === "details" ? (ready ? "ready" : "incomplete") : "rendered"} />}
             </button>
           ))}
         </div>
+      </div>
 
+      <div className="space-y-4 p-3">
         {tab === "details" && <ClipDetailsTab draft={draft} set={set} />}
 
         {tab === "edit" && (
           <>
-            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-              <TimeInput
-                label="Start"
-                ms={draft.startMs}
-                onChange={(v) => set({ startMs: Math.min(v, draft.endMs - 500) })}
-                onFromPlayhead={() => set({ startMs: Math.round(playhead()) })}
-              />
-              <TimeInput
-                label="End"
-                ms={draft.endMs}
-                onChange={(v) => set({ endMs: Math.max(v, draft.startMs + 500) })}
-                onFromPlayhead={() => set({ endMs: Math.round(playhead()) })}
-              />
-            </div>
-            <button className="btn-ghost w-full justify-center" onClick={() => onPlay(draft.startMs, draft.endMs)}>
-              <Play size={14} /> Preview clip
-            </button>
-
-            <div>
-              <label className="label">Format</label>
-              <div className="grid grid-cols-3 gap-1">
-                {(["9:16", "1:1", "16:9"] as Aspect[]).map((a) => (
-                  <button
-                    key={a}
-                    className={cn("btn justify-center border", draft.aspect === a ? "border-accent bg-accent/20" : "border-line bg-panel2")}
-                    onClick={() => set({ aspect: a })}
-                  >
-                    {a}
-                  </button>
-                ))}
+            <Section title="Timing" icon={Clock}>
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                <TimeInput
+                  label="Start"
+                  ms={draft.startMs}
+                  onChange={(v) => set({ startMs: Math.min(v, draft.endMs - 500) })}
+                  onFromPlayhead={() => set({ startMs: Math.round(playhead()) })}
+                />
+                <TimeInput
+                  label="End"
+                  ms={draft.endMs}
+                  onChange={(v) => set({ endMs: Math.max(v, draft.startMs + 500) })}
+                  onFromPlayhead={() => set({ endMs: Math.round(playhead()) })}
+                />
               </div>
-            </div>
-            {draft.aspect !== "16:9" && (
-              <div className="space-y-2">
-                <div>
-                  <label className="label">Horizontal framing {tracked ? "(following subject)" : `(${Math.round(draft.cropX * 100)}%)`}</label>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.005}
-                    value={draft.cropX}
-                    disabled={tracked}
-                    onChange={(e) => set({ cropX: Number(e.target.value) })}
-                    className="w-full accent-[#7c5cff] disabled:opacity-40"
-                  />
-                  <p className="text-[11px] text-muted">{tracked ? "The frame follows the tracked subject." : "Or drag the frame on the video."}</p>
+              <button className="btn-ghost w-full justify-center" onClick={() => onPlay(draft.startMs, draft.endMs)}>
+                <Play size={14} /> Preview clip
+              </button>
+            </Section>
+
+            <Section title="Frame" icon={Crop}>
+              <div>
+                <label className="label">Format</label>
+                <div className="grid grid-cols-3 gap-1">
+                  {(["9:16", "1:1", "16:9"] as Aspect[]).map((a) => (
+                    <button
+                      key={a}
+                      className={cn("btn justify-center border", draft.aspect === a ? "border-accent bg-accent/20" : "border-line bg-panel2")}
+                      onClick={() => set({ aspect: a })}
+                    >
+                      {a}
+                    </button>
+                  ))}
                 </div>
-                {trackBusy ? (
-                  <div className="space-y-1">
-                    <p className="flex items-center gap-2 text-xs text-muted">
-                      <Loader2 size={12} className="animate-spin" /> Tracking subject…
-                    </p>
-                    <ProgressBar value={track.progress ?? 0} />
+              </div>
+              {draft.aspect !== "16:9" && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="label">Horizontal framing {tracked ? "(following subject)" : `(${Math.round(draft.cropX * 100)}%)`}</label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.005}
+                      value={draft.cropX}
+                      disabled={tracked}
+                      onChange={(e) => set({ cropX: Number(e.target.value) })}
+                      className="w-full accent-[#7c5cff] disabled:opacity-40"
+                    />
+                    <p className="text-[11px] text-muted">{tracked ? "The frame follows the tracked subject." : "Or drag the frame on the video."}</p>
                   </div>
-                ) : picking ? (
-                  <p className="text-xs text-accent2">Drag a box around the subject on the video (Esc to cancel).</p>
-                ) : tracked ? (
-                  <div className="flex gap-2">
-                    <button className="btn-ghost flex-1 justify-center" onClick={onTrackPick} title="Pick the subject again">
-                      <Crosshair size={14} /> Re-track
+                  {trackBusy ? (
+                    <div className="space-y-1">
+                      <p className="flex items-center gap-2 text-xs text-muted">
+                        <Loader2 size={12} className="animate-spin" /> Tracking subject…
+                      </p>
+                      <ProgressBar value={track.progress ?? 0} />
+                    </div>
+                  ) : picking ? (
+                    <p className="text-xs text-accent2">Drag a box around the subject on the video (Esc to cancel).</p>
+                  ) : tracked ? (
+                    <div className="flex gap-2">
+                      <button className="btn-ghost flex-1 justify-center" onClick={onTrackPick} title="Pick the subject again">
+                        <Crosshair size={14} /> Re-track
+                      </button>
+                      <button className="btn-ghost flex-1 justify-center" onClick={onTrackClear}>
+                        <X size={14} /> Clear tracking
+                      </button>
+                    </div>
+                  ) : (
+                    <button className="btn-ghost w-full justify-center" onClick={onTrackPick} title="Pick a character or object; the frame will follow it">
+                      <Crosshair size={14} /> Track subject
                     </button>
-                    <button className="btn-ghost flex-1 justify-center" onClick={onTrackClear}>
-                      <X size={14} /> Clear tracking
+                  )}
+                  {track.status === "failed" && track.error && <p className="text-xs text-red-400">{track.error}</p>}
+                  {tracked && outsideTrack && (
+                    <p className="text-[11px] text-amber-300">The clip now runs past the tracked part. Re-track to cover the new range.</p>
+                  )}
+                </div>
+              )}
+            </Section>
+
+            <Section title="Captions" icon={Captions}>
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={draft.captionsEnabled} onChange={(e) => set({ captionsEnabled: e.target.checked })} /> Burn in captions
+                </label>
+                {draft.captionsEnabled && (
+                  <>
+                    <select className="input" value={draft.captionStyleId || ""} onChange={(e) => set({ captionStyleId: e.target.value || null })}>
+                      {styles.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                          {s.isDefault ? " (default)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button className="btn-ghost w-full justify-center" onClick={() => setEditWords((v) => !v)}>
+                      <Type size={14} /> {editWords ? "Hide" : "Fix"} caption text ({wordsInClip.length} words)
                     </button>
-                  </div>
-                ) : (
-                  <button className="btn-ghost w-full justify-center" onClick={onTrackPick} title="Pick a character or object; the frame will follow it">
-                    <Crosshair size={14} /> Track subject
-                  </button>
-                )}
-                {track.status === "failed" && track.error && <p className="text-xs text-red-400">{track.error}</p>}
-                {tracked && outsideTrack && (
-                  <p className="text-[11px] text-amber-300">The clip now runs past the tracked part. Re-track to cover the new range.</p>
+                    {editWords && (
+                      <WordEditor
+                        words={wordsInClip}
+                        overridden={draft.wordOverrides.length > 0}
+                        onChange={(ws) => set({ wordOverrides: ws })}
+                        onReset={() => set({ wordOverrides: [] })}
+                      />
+                    )}
+                  </>
                 )}
               </div>
-            )}
-
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={draft.captionsEnabled} onChange={(e) => set({ captionsEnabled: e.target.checked })} /> Burn in captions
-              </label>
-              {draft.captionsEnabled && (
-                <>
-                  <select className="input" value={draft.captionStyleId || ""} onChange={(e) => set({ captionStyleId: e.target.value || null })}>
-                    {styles.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                        {s.isDefault ? " (default)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <button className="btn-ghost w-full justify-center" onClick={() => setEditWords((v) => !v)}>
-                    <Type size={14} /> {editWords ? "Hide" : "Fix"} caption text ({wordsInClip.length} words)
-                  </button>
-                  {editWords && (
-                    <WordEditor
-                      words={wordsInClip}
-                      overridden={draft.wordOverrides.length > 0}
-                      onChange={(ws) => set({ wordOverrides: ws })}
-                      onReset={() => set({ wordOverrides: [] })}
-                    />
-                  )}
-                </>
-              )}
-            </div>
+            </Section>
           </>
         )}
 
         {tab === "export" && (
           <>
-            {!saved.hasOutput && !rendering && (
-              <p className="rounded-md bg-panel2 p-3 text-sm text-muted">Render the clip to preview, download and publish it.</p>
-            )}
-            {rendering && (
-              <div className="space-y-1">
-                <p className="flex items-center gap-2 text-xs text-muted">
-                  <Loader2 size={12} className="animate-spin" /> Rendering…
-                </p>
-                <ProgressBar value={saved.progress} />
-              </div>
-            )}
-            {saved.hasOutput && !rendering && (
-              <div className="space-y-2 rounded-lg border border-line p-2">
-                <video
-                  key={version}
-                  src={api.clipFile(saved.id, "mp4", false, version)}
-                  poster={api.clipFile(saved.id, "thumb", false, version)}
-                  onError={() => setVideoErr(version)}
-                  onLoadedData={() => setVideoErr(null)}
-                  controls
-                  className={cn("mx-auto max-h-[420px] rounded bg-black", saved.aspect === "16:9" ? "w-full" : "h-[420px]")}
-                />
-                <div className="flex gap-2">
-                  <a className="btn-ghost flex-1 justify-center" href={api.clipFile(saved.id, "mp4", true, version)} download={`${fileBase(saved.title)}.mp4`}>
-                    <Download size={14} /> MP4
-                  </a>
-                  <a className="btn-ghost flex-1 justify-center" href={api.clipFile(saved.id, "srt", true, version)} download={`${fileBase(saved.title)}.srt`}>
-                    <Download size={14} /> SRT
-                  </a>
+            <Section title="Video" icon={Film}>
+              {!saved.hasOutput && !rendering && <p className="text-sm text-muted">Render the clip to preview, download and publish it.</p>}
+              {rendering && (
+                <div className="space-y-1">
+                  <p className="flex items-center gap-2 text-xs text-muted">
+                    <Loader2 size={12} className="animate-spin" /> Rendering…
+                  </p>
+                  <ProgressBar value={saved.progress} />
                 </div>
-                {videoErr === version && <p className="text-[11px] text-red-400">Couldn&apos;t load the rendered file. Re-render the clip.</p>}
-                {dirty && <p className="text-[11px] text-amber-300">Unsaved changes are not in this render.</p>}
-              </div>
-            )}
+              )}
+              {saved.hasOutput && !rendering && (
+                <div className="space-y-2">
+                  <video
+                    key={version}
+                    src={api.clipFile(saved.id, "mp4", false, version)}
+                    poster={api.clipFile(saved.id, "thumb", false, version)}
+                    onError={() => setVideoErr(version)}
+                    onLoadedData={() => setVideoErr(null)}
+                    controls
+                    className={cn("mx-auto max-h-[420px] rounded bg-black", saved.aspect === "16:9" ? "w-full" : "h-[420px]")}
+                  />
+                  <div className="flex gap-2">
+                    <a
+                      className="btn-ghost flex-1 justify-center"
+                      href={api.clipFile(saved.id, "mp4", true, version)}
+                      download={`${fileBase(saved.title)}.mp4`}
+                    >
+                      <Download size={14} /> MP4
+                    </a>
+                    <a
+                      className="btn-ghost flex-1 justify-center"
+                      href={api.clipFile(saved.id, "srt", true, version)}
+                      download={`${fileBase(saved.title)}.srt`}
+                    >
+                      <Download size={14} /> SRT
+                    </a>
+                  </div>
+                  {videoErr === version && <p className="text-[11px] text-red-400">Couldn&apos;t load the rendered file. Re-render the clip.</p>}
+                  {dirty && <p className="text-[11px] text-amber-300">Unsaved changes are not in this render.</p>}
+                </div>
+              )}
+            </Section>
 
-            <a
-              className="btn-ghost w-full justify-center"
-              href={api.clipFile(saved.id, "meta", true, saved.updatedAt)}
-              download={`${fileBase(saved.title)} - details.txt`}
-            >
-              <FileText size={14} /> Download Shorts details (.txt)
-            </a>
-            {!detailsReady(saved) && (
-              <p className="-mt-2 text-[11px] text-amber-300">
-                Details are incomplete.{" "}
-                <button className="text-accent2 hover:underline" onClick={() => setTab("details")}>
-                  Add title, description and hashtags
-                </button>
-              </p>
-            )}
+            <Section title="Shorts details" icon={FileText}>
+              <a
+                className="btn-ghost w-full justify-center"
+                href={api.clipFile(saved.id, "meta", true, saved.updatedAt)}
+                download={`${fileBase(saved.title)} - details.txt`}
+              >
+                <FileText size={14} /> Download Shorts details (.txt)
+              </a>
+              {!detailsReady(saved) && (
+                <p className="text-[11px] text-amber-300">
+                  Details are incomplete.{" "}
+                  <button className="text-accent2 hover:underline" onClick={() => setTab("details")}>
+                    Add title, description and hashtags
+                  </button>
+                </p>
+              )}
+            </Section>
 
             {saved.hasOutput && <PublishBox clip={saved} dirty={dirty} />}
 
-            <button
-              className="btn-danger w-full justify-center"
-              onClick={async () => {
-                if (!confirm("Delete this clip?")) return;
-                await api.deleteClip(saved.id);
-                onDeleted(saved.id);
-              }}
-            >
-              <Trash2 size={14} /> Delete clip
-            </button>
+            <Section title="Danger zone" icon={Trash2} tone="danger">
+              <button
+                className="btn-danger w-full justify-center"
+                onClick={async () => {
+                  if (!confirm("Delete this clip?")) return;
+                  await api.deleteClip(saved.id);
+                  onDeleted(saved.id);
+                }}
+              >
+                <Trash2 size={14} /> Delete clip
+              </button>
+            </Section>
           </>
         )}
 
@@ -388,6 +434,11 @@ export function mergeOverrides(words: Word[], overrides: Word[]): Word[] {
   const a = overrides[0].s;
   const b = overrides[overrides.length - 1].e;
   return [...words.filter((w) => w.e <= a), ...overrides, ...words.filter((w) => w.s >= b)];
+}
+
+/** True when the draft has edits that are not saved yet. */
+export function isDirty(draft: Clip, saved: Clip): boolean {
+  return JSON.stringify(stripState(draft)) !== JSON.stringify(stripState(saved));
 }
 
 function stripState(c: Clip) {
@@ -489,7 +540,7 @@ function PublishBox({ clip, dirty }: { clip: Clip; dirty: boolean }) {
     );
 
   return (
-    <div className="space-y-3 rounded-lg border border-line p-3">
+    <div className="space-y-3 rounded-lg border border-line bg-panel2/40 p-3">
       <div className="text-sm font-semibold">Publish via Postiz</div>
       {!data ? (
         <p className="text-sm text-muted">Loading channels…</p>
@@ -520,7 +571,13 @@ function PublishBox({ clip, dirty }: { clip: Clip; dirty: boolean }) {
             <label htmlFor="post-text" className="label">
               Post text
             </label>
-            <textarea id="post-text" className="input min-h-24" value={content} onChange={(e) => setContent(e.target.value)} placeholder="Description and hashtags" />
+            <textarea
+              id="post-text"
+              className="input min-h-24"
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="Description and hashtags"
+            />
             <p className="mt-1 text-[11px] text-muted">
               YouTube gets the title “{clip.title || "untitled"}”, {clip.meta.visibility} visibility, {clip.meta.tags.length} tags
               {clip.meta.madeForKids ? ", made for kids" : ""} from Details.

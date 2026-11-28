@@ -1,12 +1,12 @@
 "use client";
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Loader2, Plus, RotateCcw, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { Shell, ProgressBar, StatusBadge } from "@/components/Shell";
 import { Player, type PlayerHandle } from "@/components/editor/Player";
 import { Timeline, Trimmer } from "@/components/editor/Timeline";
 import { TranscriptPanel } from "@/components/editor/TranscriptPanel";
-import { ClipPanel, mergeOverrides } from "@/components/editor/ClipPanel";
+import { ClipPanel, isDirty, mergeOverrides } from "@/components/editor/ClipPanel";
 import { detailsReady } from "@/components/editor/ClipDetailsTab";
 import { api, type CaptionStyle, type Clip, type TrackState, type Transcript, type Video } from "@/lib/api";
 import { usePoll, useServerEvents } from "@/lib/events";
@@ -39,10 +39,22 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
 
   const loadClips = useCallback(() => api.clips(id).then(setClips), [id]);
   useEffect(() => {
-    api.video(id).then(setVideo).catch((e) => setError(e.message));
-    api.transcript(id).then(setTranscript).catch(() => {});
-    api.styles().then(setStyles).catch(() => {});
-    api.suggestStatus(id).then(setSuggest).catch(() => {});
+    api
+      .video(id)
+      .then(setVideo)
+      .catch((e) => setError(e.message));
+    api
+      .transcript(id)
+      .then(setTranscript)
+      .catch(() => {});
+    api
+      .styles()
+      .then(setStyles)
+      .catch(() => {});
+    api
+      .suggestStatus(id)
+      .then(setSuggest)
+      .catch(() => {});
     loadClips();
   }, [id, loadClips]);
 
@@ -52,7 +64,10 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
       setVideo((v) => (v ? { ...v, status: e.status as Video["status"], stage: e.stage ?? "", progress: e.progress, error: e.error ?? "" } : v));
       if (e.status === "ready") {
         api.video(id).then(setVideo);
-        api.transcript(id).then(setTranscript).catch(() => {});
+        api
+          .transcript(id)
+          .then(setTranscript)
+          .catch(() => {});
       }
       if (e.stage === "proxy" && e.progress === 0) api.video(id).then(setVideo);
     } else if (e.kind === "clip") {
@@ -88,7 +103,11 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
       const v = await api.video(id).catch(() => null);
       if (v) {
         setVideo(v);
-        if (v.status === "ready") api.transcript(id).then(setTranscript).catch(() => {});
+        if (v.status === "ready")
+          api
+            .transcript(id)
+            .then(setTranscript)
+            .catch(() => {});
       }
     }
     if (clipsBusy) {
@@ -115,6 +134,8 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
   });
 
   const saved = clips.find((c) => c.id === selectedId) || null;
+  const selectedClip = saved;
+  const selectedIdx = saved ? clips.findIndex((c) => c.id === saved.id) : -1;
   // Keep the draft in sync when another clip is selected or the server version changes.
   useEffect(() => {
     if (!saved) {
@@ -125,10 +146,7 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved?.id, saved?.updatedAt]);
 
-  const styleFor = useCallback(
-    (c: Clip) => (styles.find((s) => s.id === c.captionStyleId) || styles.find((s) => s.isDefault) || styles[0])?.config,
-    [styles],
-  );
+  const styleFor = useCallback((c: Clip) => (styles.find((s) => s.id === c.captionStyleId) || styles.find((s) => s.isDefault) || styles[0])?.config, [styles]);
 
   const captionWords = useMemo(() => {
     if (!draft || !transcript) return [];
@@ -138,18 +156,48 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
   const onTime = useCallback((ms: number) => setT(ms), []);
   const seek = useCallback((ms: number) => player.current?.seek(ms), []);
 
+  // Leaving a clip with unsaved edits asks first.
+  const canLeave = () =>
+    !(draft && saved && draft.id === saved.id && isDirty(draft, saved)) || confirm(`Discard unsaved changes to “${saved?.title || "this clip"}”?`);
+  const closeClip = () => {
+    if (!canLeave()) return;
+    setSelectedId(null);
+    setPicking(null);
+  };
   const selectClip = (cid: string) => {
+    if (cid !== selectedId && !canLeave()) return;
     setSelectedId(cid);
     setPicking(null);
-    api.trackStatus(cid).then((st) => setTracks((ts) => ({ ...ts, [cid]: st }))).catch(() => {});
+    api
+      .trackStatus(cid)
+      .then((st) => setTracks((ts) => ({ ...ts, [cid]: st })))
+      .catch(() => {});
     setTab("clips");
     const c = clips.find((x) => x.id === cid);
     if (c) seek(c.startMs);
   };
 
+  useEffect(() => {
+    if (!selectedId || picking) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key !== "Escape" || el.closest("input, textarea, select, [contenteditable]")) return;
+      closeClip();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   async function createClip(s: number, e: number, title = "") {
     try {
-      const c = await api.createClip(id, { startMs: Math.max(0, Math.round(s)), endMs: Math.round(e), title, aspect: "9:16", cropX: 0.5, captionsEnabled: true });
+      const c = await api.createClip(id, {
+        startMs: Math.max(0, Math.round(s)),
+        endMs: Math.round(e),
+        title,
+        aspect: "9:16",
+        cropX: 0.5,
+        captionsEnabled: true,
+      });
       setClips((cs) => [...cs, c].sort((a, b) => a.startMs - b.startMs));
       setSelectedId(c.id);
       setTab("clips");
@@ -215,7 +263,11 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
               {suggestBusy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
               {suggestBusy ? "Finding highlights…" : "AI clips"}
             </button>
-            {suggestBusy && suggest.stage && <p className="max-w-xs truncate text-xs text-muted" title={suggest.stage}>{suggest.stage}</p>}
+            {suggestBusy && suggest.stage && (
+              <p className="max-w-xs truncate text-xs text-muted" title={suggest.stage}>
+                {suggest.stage}
+              </p>
+            )}
             {(suggest.status === "failed" || suggest.status === "done") && suggest.error && (
               <p className={cn("max-w-xs truncate text-xs", suggest.status === "failed" ? "text-red-400" : "text-amber-400")} title={suggest.error}>
                 AI: {suggest.error}
@@ -224,7 +276,10 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
           </div>
         )}
         {video.status === "ready" && (
-          <button className="btn-ghost" onClick={() => confirm("Re-run transcription? Existing clips are kept.") && api.retranscribe(id).then(() => api.video(id).then(setVideo))}>
+          <button
+            className="btn-ghost"
+            onClick={() => confirm("Re-run transcription? Existing clips are kept.") && api.retranscribe(id).then(() => api.video(id).then(setVideo))}
+          >
             <RotateCcw size={14} /> Re-transcribe
           </button>
         )}
@@ -269,7 +324,7 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
       )}
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_440px]">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_440px] xl:grid-cols-[minmax(0,1fr)_480px]">
         <div className="min-w-0 space-y-3">
           {video.hasProxy ? (
             <Player
@@ -365,7 +420,10 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
             {(["transcript", "clips"] as const).map((k) => (
               <button
                 key={k}
-                className={cn("flex-1 py-2.5 text-sm font-medium capitalize", tab === k ? "border-b-2 border-accent text-white" : "text-muted hover:text-white")}
+                className={cn(
+                  "flex-1 py-2.5 text-sm font-medium capitalize",
+                  tab === k ? "border-b-2 border-accent text-white" : "text-muted hover:text-white",
+                )}
                 onClick={() => setTab(k)}
               >
                 {k}
@@ -387,6 +445,73 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
             ) : (
               <div className="p-6 text-center text-sm text-muted">{processing ? "Transcript will appear when transcription finishes." : "No transcript."}</div>
             )
+          ) : selectedClip && draft && draft.id === selectedClip.id ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex items-center gap-1 border-b border-line bg-panel2 px-2 py-2">
+                <button className="btn-ghost shrink-0 px-2" onClick={closeClip} title="Back to all clips (Esc)">
+                  <ArrowLeft size={14} /> All clips
+                </button>
+                <div className="min-w-0 flex-1 truncate px-1 text-sm font-semibold" title={draft.title}>
+                  {draft.title || "Untitled clip"}
+                </div>
+                <span className="shrink-0 font-mono text-[11px] text-muted">
+                  {selectedIdx + 1}/{clips.length}
+                </span>
+                <button
+                  className="btn-ghost shrink-0 px-1.5"
+                  disabled={selectedIdx <= 0}
+                  onClick={() => selectClip(clips[selectedIdx - 1].id)}
+                  aria-label="Previous clip"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <button
+                  className="btn-ghost shrink-0 px-1.5"
+                  disabled={selectedIdx >= clips.length - 1}
+                  onClick={() => selectClip(clips[selectedIdx + 1].id)}
+                  aria-label="Next clip"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <ClipPanel
+                  draft={draft}
+                  saved={selectedClip}
+                  styles={styles}
+                  transcriptWords={transcript?.words || []}
+                  playhead={() => player.current?.time() ?? 0}
+                  onDraft={setDraft}
+                  onSaved={(n) => {
+                    setClips((cs) => cs.map((x) => (x.id === n.id ? n : x)).sort((a, b) => a.startMs - b.startMs));
+                    setDraft(n);
+                  }}
+                  onDeleted={(cid) => {
+                    setClips((cs) => cs.filter((x) => x.id !== cid));
+                    setSelectedId(null);
+                  }}
+                  onPlay={(s, e) => player.current?.playRange(s, e)}
+                  track={tracks[selectedClip.id] ?? { status: "idle" }}
+                  picking={picking === selectedClip.id}
+                  onTrackPick={() => {
+                    const now = player.current?.time() ?? 0;
+                    if (now < selectedClip.startMs || now > selectedClip.endMs)
+                      seek(selectedClip.startMs + Math.min(1000, (selectedClip.endMs - selectedClip.startMs) / 2));
+                    setTracks((ts) => ({ ...ts, [selectedClip.id]: { status: "idle" } }));
+                    setPicking(selectedClip.id);
+                  }}
+                  onTrackClear={() => {
+                    api
+                      .clearTrack(selectedClip.id)
+                      .then((n) => {
+                        applyTrack(n);
+                        setTracks((ts) => ({ ...ts, [selectedClip.id]: { status: "idle" } }));
+                      })
+                      .catch((e) => setError((e as Error).message));
+                  }}
+                />
+              </div>
+            </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="space-y-2 border-b border-line p-3">
@@ -432,66 +557,37 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
               </div>
 
               {clips.length === 0 && <p className="p-6 text-center text-sm text-muted">No clips yet. Select text in the transcript, mark In/Out, or ask AI.</p>}
-              <div className="divide-y divide-line">
-                {clips.map((c) => (
-                  <div key={c.id}>
-                    <button className={cn("flex w-full items-start gap-2 p-3 text-left hover:bg-panel2", c.id === selectedId && "bg-panel2")} onClick={() => selectClip(c.id)}>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">{c.title || "Untitled clip"}</div>
-                        <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-muted">
-                          {fmtTime(c.startMs)}–{fmtTime(c.endMs)} · {((c.endMs - c.startMs) / 1000).toFixed(0)}s · {c.aspect}
+              <ul className="space-y-2 p-3">
+                {clips.map((c) => {
+                  const ready = detailsReady(c);
+                  return (
+                    <li key={c.id}>
+                      <button
+                        className="w-full rounded-lg border border-line bg-panel2/50 p-3 text-left transition-colors hover:border-accent/60 hover:bg-panel2"
+                        onClick={() => selectClip(c.id)}
+                      >
+                        <div className="flex items-start gap-2">
+                          <div className="min-w-0 flex-1 text-sm font-semibold leading-snug">{c.title || "Untitled clip"}</div>
+                          <StatusBadge status={c.status} />
                         </div>
-                        {(c.status === "rendering" || c.status === "queued") && <ProgressBar value={c.progress} className="mt-1.5" />}
-                      </div>
-                      <div className="flex flex-col items-end gap-1">
-                        <StatusBadge status={c.status} />
-                        {c.source === "ai" && <span className="text-[11px] text-violet-300">★ {Math.round(c.aiScore)}</span>}
-                        <span className={cn("text-[11px]", detailsReady(c) ? "text-emerald-400" : "text-muted")} title={detailsReady(c) ? "Shorts details ready" : "Shorts details missing"}>
-                          {detailsReady(c) ? "details ✓" : "no details"}
-                        </span>
-                      </div>
-                    </button>
-                    {c.id === selectedId && draft && draft.id === c.id && (
-                      <div className="border-t border-line bg-bg/40">
-                        <ClipPanel
-                          draft={draft}
-                          saved={c}
-                          styles={styles}
-                          transcriptWords={transcript?.words || []}
-                          playhead={() => player.current?.time() ?? 0}
-                          onDraft={setDraft}
-                          onSaved={(n) => {
-                            setClips((cs) => cs.map((x) => (x.id === n.id ? n : x)).sort((a, b) => a.startMs - b.startMs));
-                            setDraft(n);
-                          }}
-                          onDeleted={(cid) => {
-                            setClips((cs) => cs.filter((x) => x.id !== cid));
-                            setSelectedId(null);
-                          }}
-                          onPlay={(s, e) => player.current?.playRange(s, e)}
-                          track={tracks[c.id] ?? { status: "idle" }}
-                          picking={picking === c.id}
-                          onTrackPick={() => {
-                            const now = player.current?.time() ?? 0;
-                            if (now < c.startMs || now > c.endMs) seek(c.startMs + Math.min(1000, (c.endMs - c.startMs) / 2));
-                            setTracks((ts) => ({ ...ts, [c.id]: { status: "idle" } }));
-                            setPicking(c.id);
-                          }}
-                          onTrackClear={() => {
-                            api
-                              .clearTrack(c.id)
-                              .then((n) => {
-                                applyTrack(n);
-                                setTracks((ts) => ({ ...ts, [c.id]: { status: "idle" } }));
-                              })
-                              .catch((e) => setError((e as Error).message));
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted">
+                          <span className="font-mono">
+                            {fmtTime(c.startMs)}–{fmtTime(c.endMs)} · {((c.endMs - c.startMs) / 1000).toFixed(0)}s · {c.aspect}
+                          </span>
+                          {c.source === "ai" && <span className="text-violet-300">★ {Math.round(c.aiScore)}</span>}
+                          <span
+                            className={cn("ml-auto rounded-full px-2 py-0.5", ready ? "bg-emerald-500/15 text-emerald-300" : "bg-line/60 text-muted")}
+                            title={ready ? "Title, description and hashtags are filled in" : "Add title, description and hashtags in Details"}
+                          >
+                            Details {ready ? "ready" : "missing"}
+                          </span>
+                        </div>
+                        {(c.status === "rendering" || c.status === "queued") && <ProgressBar value={c.progress} className="mt-2" />}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
         </div>
