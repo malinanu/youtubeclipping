@@ -55,6 +55,7 @@ RUN useradd --create-home --uid 10001 app
 # yt-dlp lives in a venv owned by the app user so the nightly job can self-update it.
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir "yt-dlp[default]" bgutil-ytdlp-pot-provider \
+    && /opt/venv/bin/pip install --no-cache-dir "opencv-contrib-python-headless>=4.10" \
     && chown -R app:app /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 

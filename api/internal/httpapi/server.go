@@ -28,6 +28,7 @@ import (
 	"github.com/malinanu/youtubeclipping/api/internal/postiz"
 	"github.com/malinanu/youtubeclipping/api/internal/store"
 	"github.com/malinanu/youtubeclipping/api/internal/tasks"
+	"github.com/malinanu/youtubeclipping/api/internal/track"
 	"github.com/malinanu/youtubeclipping/api/internal/ytdlp"
 )
 
@@ -86,6 +87,9 @@ func (s *Server) Router() *gin.Engine {
 	p.DELETE("/clips/:id", s.withUUID(s.deleteClip))
 	p.POST("/clips/:id/render", s.withUUID(s.renderClip))
 	p.GET("/clips/:id/file/:kind", s.withUUID(s.serveClipFile))
+	p.POST("/clips/:id/track", s.withUUID(s.startTrack))
+	p.GET("/clips/:id/track", s.withUUID(s.trackStatus))
+	p.DELETE("/clips/:id/track", s.withUUID(s.clearTrack))
 	p.GET("/clips/:id/publications", s.withUUID(s.listPublications))
 	p.POST("/clips/:id/publish", s.withUUID(s.publishClip))
 
@@ -595,6 +599,63 @@ func rfc5987(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// ---------- subject tracking ----------
+
+func (s *Server) startTrack(c *gin.Context) {
+	ctx := c.Request.Context()
+	cl, err := s.Store.GetClip(ctx, c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	var in struct {
+		AtMs int64     `json:"atMs"`
+		Box  track.Box `json:"box"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		bad(c, "invalid body")
+		return
+	}
+	if in.AtMs < cl.StartMs || in.AtMs > cl.EndMs {
+		bad(c, "pick the subject on a frame inside the clip")
+		return
+	}
+	if !in.Box.Valid() {
+		bad(c, "draw a box around the subject")
+		return
+	}
+	tasks.SetTrackState(ctx, s.Redis, s.Bus, cl, tasks.TrackState{Status: "queued"}, true)
+	if err := s.Enq.Track(ctx, tasks.TrackPayload{ClipID: cl.ID, AtMs: in.AtMs, Box: in.Box}); err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(202, gin.H{"status": "queued"})
+}
+
+func (s *Server) trackStatus(c *gin.Context) {
+	raw, err := s.Redis.Get(c.Request.Context(), tasks.TrackKey(c.Param("id"))).Bytes()
+	if err != nil {
+		c.JSON(200, gin.H{"status": "idle"})
+		return
+	}
+	c.Data(200, "application/json", raw)
+}
+
+func (s *Server) clearTrack(c *gin.Context) {
+	ctx := c.Request.Context()
+	if err := s.Store.SetClipTrack(ctx, c.Param("id"), nil); err != nil {
+		fail(c, err)
+		return
+	}
+	s.Redis.Del(ctx, tasks.TrackKey(c.Param("id")))
+	cl, err := s.Store.GetClip(ctx, c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(200, cl)
 }
 
 // ---------- suggestions ----------

@@ -1,8 +1,9 @@
 "use client";
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import type { Aspect, StyleConfig, Word } from "@/lib/api";
+import type { Aspect, StyleConfig, TrackBox, TrackPoint, Word } from "@/lib/api";
 import { CaptionPreview, canvasSize } from "@/components/CaptionPreview";
+import { cropXForU, uAt } from "@/lib/framing";
 
 export type PlayerHandle = {
   seek: (ms: number) => void;
@@ -23,10 +24,14 @@ type Props = {
     onCropX: (x: number) => void;
     captions: { words: Word[]; style: StyleConfig } | null;
     active: boolean; // playhead inside the clip
+    /** When set, the frame follows this subject path instead of cropX. */
+    track?: TrackPoint[];
   } | null;
+  /** Pick mode: the user drags a box around the subject on the current frame. */
+  pick?: { onBox: (box: TrackBox, atMs: number) => void; onCancel: () => void } | null;
 };
 
-export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onTime, overlay }, ref) {
+export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onTime, overlay, pick }, ref) {
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const stopAt = useRef<number | null>(null);
@@ -99,6 +104,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
   const offX = (size.w - dispW) / 2;
   const offY = (size.h - dispH) / 2;
 
+  const tracked = !!overlay?.track?.length;
   let crop: { x: number; y: number; w: number; h: number } | null = null;
   if (overlay && scale > 0) {
     const [cw, ch] = canvasSize(overlay.aspect);
@@ -107,7 +113,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
     if (src > target) {
       const h = dispH;
       const w = h * target;
-      crop = { x: offX + (dispW - w) * overlay.cropX, y: offY, w, h };
+      const cx = tracked ? cropXForU(uAt(overlay.track!, t), w / dispW) : overlay.cropX;
+      crop = { x: offX + (dispW - w) * cx, y: offY, w, h };
     } else {
       const w = dispW;
       const h = w / target;
@@ -117,7 +124,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
 
   const drag = useRef<{ startX: number; startCrop: number } | null>(null);
   const onPointerDown = (e: React.PointerEvent) => {
-    if (!overlay || !crop || dispW - crop.w < 1) return;
+    if (!overlay || !crop || tracked || dispW - crop.w < 1) return;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     drag.current = { startX: e.clientX, startCrop: overlay.cropX };
   };
@@ -126,6 +133,43 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
     const range = dispW - crop.w;
     const nx = drag.current.startCrop + (e.clientX - drag.current.startX) / range;
     overlay.onCropX(Math.round(Math.min(1, Math.max(0, nx)) * 1000) / 1000);
+  };
+
+  // Pick mode: drag a rectangle (or click) on the displayed video.
+  const [sel, setSel] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  useEffect(() => {
+    if (!pick) {
+      setSel(null);
+      return;
+    }
+    video.current?.pause();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && pick.onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pick]);
+  const local = (e: React.PointerEvent) => {
+    const r = box.current!.getBoundingClientRect();
+    const x = Math.min(offX + dispW, Math.max(offX, e.clientX - r.left));
+    const y = Math.min(offY + dispH, Math.max(offY, e.clientY - r.top));
+    return { x, y };
+  };
+  const finishPick = () => {
+    if (!pick || !sel || dispW <= 0) return;
+    let { x0, y0, x1, y1 } = sel;
+    if (Math.abs(x1 - x0) < 8 || Math.abs(y1 - y0) < 8) {
+      // A click: use a default box around the point.
+      const half = dispH * 0.08;
+      x0 = Math.max(offX, x1 - half);
+      x1 = Math.min(offX + dispW, x1 + half);
+      y0 = Math.max(offY, y1 - half);
+      y1 = Math.min(offY + dispH, y1 + half);
+    }
+    const bx = (Math.min(x0, x1) - offX) / dispW;
+    const by = (Math.min(y0, y1) - offY) / dispH;
+    const bw = Math.abs(x1 - x0) / dispW;
+    const bh = Math.abs(y1 - y0) / dispH;
+    setSel(null);
+    pick.onBox({ x: bx, y: by, w: bw, h: bh }, (video.current?.currentTime || 0) * 1000);
   };
 
   return (
@@ -146,10 +190,41 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={() => (drag.current = null)}
-          title="Drag to reframe"
+          title={tracked ? "Following the tracked subject" : "Drag to reframe"}
         >
           {overlay.active && overlay.captions && (
             <CaptionPreview words={overlay.captions.words} t={t} style={overlay.captions.style} aspect={overlay.aspect} frameH={crop.h} />
+          )}
+        </div>
+      )}
+      {pick && (
+        <div
+          className="absolute inset-0 z-10 cursor-crosshair"
+          onPointerDown={(e) => {
+            (e.target as HTMLElement).setPointerCapture(e.pointerId);
+            const p = local(e);
+            setSel({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+          }}
+          onPointerMove={(e) => {
+            if (!sel) return;
+            const p = local(e);
+            setSel({ ...sel, x1: p.x, y1: p.y });
+          }}
+          onPointerUp={finishPick}
+        >
+          <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md bg-black/80 px-3 py-1.5 text-xs text-white">
+            Drag a box around the subject · Esc to cancel
+          </div>
+          {sel && (
+            <div
+              className="pointer-events-none absolute border-2 border-accent bg-accent/15"
+              style={{
+                left: Math.min(sel.x0, sel.x1),
+                top: Math.min(sel.y0, sel.y1),
+                width: Math.abs(sel.x1 - sel.x0),
+                height: Math.abs(sel.y1 - sel.y0),
+              }}
+            />
           )}
         </div>
       )}

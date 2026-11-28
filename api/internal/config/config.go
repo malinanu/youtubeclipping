@@ -35,6 +35,7 @@ type Config struct {
 	FFprobeBin    string
 	WhisperBin    string
 	WhisperModels string // dir with ggml-*.bin (auto-downloaded when missing)
+	TrackPython   string // python with OpenCV, used for subject tracking
 	WhisperModel  string // default model, preloaded at worker start
 	WhisperBundle string // read-only dir of models baked into the image
 	CookiesFile   string // optional yt-dlp cookies.txt
@@ -94,6 +95,7 @@ func Load() (*Config, error) {
 		FFprobeBin:    env("FFPROBE_BIN", "ffprobe"),
 		WhisperBin:    env("WHISPER_BIN", "whisper-cli"),
 		WhisperModels: env("WHISPER_MODELS_DIR", "/models"),
+		TrackPython:   env("TRACK_PYTHON", "/opt/venv/bin/python3"),
 		WhisperModel:  env("WHISPER_MODEL", "small"),
 		WhisperBundle: env("WHISPER_BUNDLED_DIR", ""),
 		CookiesFile:   env("YTDLP_COOKIES_FILE", ""),

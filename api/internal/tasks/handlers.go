@@ -22,6 +22,7 @@ import (
 	"github.com/malinanu/youtubeclipping/api/internal/media"
 	"github.com/malinanu/youtubeclipping/api/internal/postiz"
 	"github.com/malinanu/youtubeclipping/api/internal/store"
+	"github.com/malinanu/youtubeclipping/api/internal/track"
 	"github.com/malinanu/youtubeclipping/api/internal/whisper"
 	"github.com/malinanu/youtubeclipping/api/internal/ytdlp"
 )
@@ -45,6 +46,7 @@ func (h *Handlers) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(TypeTranscribe, h.Transcribe)
 	mux.HandleFunc(TypeSuggest, h.Suggest)
 	mux.HandleFunc(TypeRender, h.Render)
+	mux.HandleFunc(TypeTrack, h.Track)
 	mux.HandleFunc(TypePublish, h.Publish)
 	mux.HandleFunc(TypeCleanup, h.Cleanup)
 	mux.HandleFunc(TypeYtDlpUp, h.UpdateYtDlp)
@@ -473,6 +475,14 @@ func (h *Handlers) Render(ctx context.Context, t *asynq.Task) error {
 	tmpOut := filepath.Join(work, "clip.mp4")
 	opts := ffmpeg.RenderOptions{StartSec: startSec, DurSec: durSec, Aspect: c.Aspect, CropX: float64(c.CropX),
 		ASSPath: assPath, FontsDir: h.Cfg.FontsDir, Output: tmpOut, Loudnorm: true}
+	if len(c.CropTrack) > 0 {
+		opts.Track = trackKeys(c.CropTrack, c.StartMs, c.EndMs)
+		if p, ok := h.Layout.Abs(v.ProxyPath); ok {
+			if pr, err := h.FF.Probe(ctx, p); err == nil {
+				opts.SrcW, opts.SrcH = pr.Width, pr.Height
+			}
+		}
+	}
 	progress := func(base, span float64) func(float64) {
 		return func(f float64) { h.clipStatus(ctx, c, "rendering", float32(base+f*span), "", false) }
 	}
@@ -577,6 +587,9 @@ func (h *Handlers) renderChecked(ctx context.Context, o ffmpeg.RenderOptions, on
 		if err != nil {
 			return err
 		}
+		if len(o.Track) > 0 && o.SrcW == 0 {
+			o.SrcW, o.SrcH = probes[order[0]].Width, probes[order[0]].Height
+		}
 		ins := make([]ffmpeg.Input, len(order))
 		for i, j := range order {
 			ins[i] = o.Inputs[j]
@@ -589,6 +602,18 @@ func (h *Handlers) renderChecked(ctx context.Context, o ffmpeg.RenderOptions, on
 	// ffmpeg can exit 0 with no frames (e.g. a remote input ends early and
 	// -shortest cuts everything); treat that as a failure.
 	return h.checkOutput(ctx, o.Output, o.DurSec)
+}
+
+// trackKeys converts an absolute track to clip-relative render keys, with
+// interpolated end points so the path covers the whole clip.
+func trackKeys(pts []media.TrackPoint, startMs, endMs int64) []ffmpeg.TrackKey {
+	keys := []ffmpeg.TrackKey{{Sec: 0, U: media.TrackU(pts, startMs)}}
+	for _, p := range pts {
+		if p.T > startMs && p.T < endMs {
+			keys = append(keys, ffmpeg.TrackKey{Sec: float64(p.T-startMs) / 1000, U: p.U})
+		}
+	}
+	return append(keys, ffmpeg.TrackKey{Sec: float64(endMs-startMs) / 1000, U: media.TrackU(pts, endMs)})
 }
 
 func allLocal(ins []ffmpeg.Input) bool {
@@ -652,6 +677,75 @@ func moveFile(src, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, 0o644)
+}
+
+// ---------- subject tracking ----------
+
+type TrackState struct {
+	Status   string  `json:"status"` // queued|running|done|failed
+	Progress float32 `json:"progress"`
+	Error    string  `json:"error,omitempty"`
+	At       int64   `json:"at"`
+}
+
+func TrackKey(clipID string) string { return "clipforge:track:" + clipID }
+
+// SetTrackState stores and broadcasts the tracking state of a clip.
+func SetTrackState(ctx context.Context, rdb *redis.Client, bus *events.Bus, c *store.Clip, st TrackState, force bool) {
+	st.At = time.Now().Unix()
+	b, _ := json.Marshal(st)
+	rdb.Set(ctx, TrackKey(c.ID), b, 2*time.Hour)
+	bus.Publish(ctx, events.Event{Kind: "track", ID: c.ID, VideoID: c.VideoID, Status: st.Status, Progress: st.Progress, Error: st.Error}, force)
+}
+
+func (h *Handlers) Track(ctx context.Context, t *asynq.Task) error {
+	var p TrackPayload
+	if err := json.Unmarshal(t.Payload(), &p); err != nil {
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+	}
+	c, err := h.Store.GetClip(ctx, p.ClipID)
+	if err != nil {
+		return nil
+	}
+	v, err := h.Store.GetVideo(ctx, c.VideoID)
+	if err != nil {
+		return nil
+	}
+	failT := func(err error) error {
+		SetTrackState(context.WithoutCancel(ctx), h.Redis, h.Bus, c, TrackState{Status: "failed", Error: trim(err.Error(), 500)}, true)
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+	}
+	src, ok := h.Layout.Abs(v.ProxyPath)
+	if !ok {
+		return failT(errors.New("the editor preview of this video was cleaned up; re-import the video to track a subject"))
+	}
+	if _, err := os.Stat(src); err != nil {
+		return failT(errors.New("the editor preview of this video is missing; re-import the video to track a subject"))
+	}
+	SetTrackState(ctx, h.Redis, h.Bus, c, TrackState{Status: "running"}, true)
+	if h.Gate != nil {
+		release, err := h.Gate(ctx)
+		if err != nil {
+			return failT(err)
+		}
+		defer release()
+	}
+	samples, err := track.Run(ctx, h.Cfg.TrackPython, src, c.StartMs, c.EndMs, p.AtMs, p.Box, func(f float64) {
+		SetTrackState(ctx, h.Redis, h.Bus, c, TrackState{Status: "running", Progress: float32(f)}, false)
+	})
+	if err != nil {
+		return failT(err)
+	}
+	path := track.Smooth(samples)
+	if len(path) == 0 {
+		return failT(track.ErrLost)
+	}
+	if err := h.Store.SetClipTrack(ctx, c.ID, path); err != nil {
+		return failT(err)
+	}
+	h.Log.Info("subject tracked", "clip", c.ID, "samples", len(samples), "points", len(path))
+	SetTrackState(ctx, h.Redis, h.Bus, c, TrackState{Status: "done", Progress: 1}, true)
+	return nil
 }
 
 // ---------- publish ----------

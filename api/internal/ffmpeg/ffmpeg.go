@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/malinanu/youtubeclipping/api/internal/media"
 )
 
 type Runner struct {
@@ -44,6 +47,18 @@ type RenderOptions struct {
 	Loudnorm bool
 	CRF      int
 	Preset   string
+
+	// Track, when set, pans the crop to follow a subject. Sec is relative to
+	// the clip start; U is the subject centre (0..1 of source width).
+	// SrcW/SrcH give the source aspect needed to place the crop.
+	Track      []TrackKey
+	SrcW, SrcH int
+}
+
+// TrackKey is one point of a subject path in clip time.
+type TrackKey struct {
+	Sec float64
+	U   float64
 }
 
 // OutputSize returns the canvas for an aspect ratio.
@@ -76,7 +91,7 @@ func VideoFilter(o RenderOptions) string {
 	}
 	parts := []string{
 		fmt.Sprintf("scale=w=%d:h=%d:force_original_aspect_ratio=increase:flags=lanczos", w, h),
-		fmt.Sprintf("crop=w=%d:h=%d:x=(iw-ow)*%.4f:y=(ih-oh)/2", w, h, cx),
+		fmt.Sprintf("crop=w=%d:h=%d:x=(iw-ow)*%s:y=(ih-oh)/2", w, h, cropXExpr(o, w, h, cx)),
 		"setsar=1",
 	}
 	if o.ASSPath != "" {
@@ -88,6 +103,35 @@ func VideoFilter(o RenderOptions) string {
 	}
 	parts = append(parts, "format=yuv420p")
 	return strings.Join(parts, ",")
+}
+
+// cropXExpr returns the crop focus: a constant, or for a tracked subject a
+// piecewise-linear function of t written as a sum of clamped ramps
+// (x0 + Σ dx·clip((t-a)/d, 0, 1)), which holds the end values automatically
+// and stays shallow for ffmpeg's expression parser. Commas are escaped for
+// the filtergraph.
+func cropXExpr(o RenderOptions, outW, outH int, fixed float64) string {
+	if len(o.Track) == 0 || o.SrcW <= 0 || o.SrcH <= 0 {
+		return fmt.Sprintf("%.4f", fixed)
+	}
+	r := media.CropWidthFraction(float64(outW), float64(outH), float64(o.SrcW), float64(o.SrcH))
+	if r >= 1 {
+		return fmt.Sprintf("%.4f", fixed)
+	}
+	xs := make([]float64, len(o.Track))
+	for i, k := range o.Track {
+		xs[i] = media.CropXForU(k.U, r)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%.4f", xs[0])
+	for i := 1; i < len(o.Track); i++ {
+		a, d, dx := o.Track[i-1].Sec, o.Track[i].Sec-o.Track[i-1].Sec, xs[i]-xs[i-1]
+		if d <= 0 || math.Abs(dx) < 1e-4 {
+			continue
+		}
+		fmt.Fprintf(&b, "+(%.4f)*clip((t-%.3f)/%.3f\\,0\\,1)", dx, a, d)
+	}
+	return "clip(" + b.String() + "\\,0\\,1)"
 }
 
 // RenderArgs returns the full ffmpeg argv (without the binary).
