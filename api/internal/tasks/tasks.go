@@ -10,6 +10,7 @@ import (
 
 	"github.com/malinanu/youtubeclipping/api/internal/config"
 	"github.com/malinanu/youtubeclipping/api/internal/store"
+	"github.com/malinanu/youtubeclipping/api/internal/track"
 )
 
 const (
@@ -17,6 +18,7 @@ const (
 	TypeTranscribe = "video:transcribe"
 	TypeSuggest    = "video:suggest"
 	TypeRender     = "clip:render"
+	TypeTrack      = "clip:track"
 	TypePublish    = "clip:publish"
 	TypeCleanup    = "maint:cleanup"
 	TypeYtDlpUp    = "maint:ytdlp-update"
@@ -35,6 +37,13 @@ type SuggestPayload struct {
 	VideoID      string `json:"videoId"`
 	Replace      bool   `json:"replace"`
 	Instructions string `json:"instructions"`
+}
+
+// TrackPayload asks the worker to follow a subject through a clip.
+type TrackPayload struct {
+	ClipID string    `json:"clipId"`
+	AtMs   int64     `json:"atMs"`
+	Box    track.Box `json:"box"`
 }
 
 type ClipPayload struct {
@@ -65,6 +74,10 @@ func (e *Enqueuer) Transcribe(ctx context.Context, videoID string) error {
 
 func (e *Enqueuer) Suggest(ctx context.Context, p SuggestPayload) error {
 	return e.enqueue(ctx, TypeSuggest, p, asynq.Queue(QueueDefault), asynq.MaxRetry(1), asynq.Timeout(90*time.Minute))
+}
+
+func (e *Enqueuer) Track(ctx context.Context, p TrackPayload) error {
+	return e.enqueue(ctx, TypeTrack, p, asynq.Queue(QueueRender), asynq.MaxRetry(0), asynq.Timeout(15*time.Minute))
 }
 
 func (e *Enqueuer) Render(ctx context.Context, clipID string) error {

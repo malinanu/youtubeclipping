@@ -15,6 +15,59 @@ type Word struct {
 	Prob  float64 `json:"p,omitempty"`
 }
 
+// TrackPoint is one point of a subject-tracking path: absolute video time and
+// the subject's horizontal centre as a fraction of the source width.
+type TrackPoint struct {
+	T int64   `json:"t"`
+	U float64 `json:"u"`
+}
+
+// CropWidthFraction is the share of the source width an output crop covers
+// (1 when the output is at least as wide as the source).
+// Mirrors web/lib/framing.ts.
+func CropWidthFraction(outW, outH, srcW, srcH float64) float64 {
+	if outH <= 0 || srcH <= 0 || srcW <= 0 {
+		return 1
+	}
+	r := (outW / outH) / (srcW / srcH)
+	if r > 1 {
+		return 1
+	}
+	return r
+}
+
+// CropXForU converts a subject centre u (0..1 of source width) to the crop
+// focus value used by the renderer, x = (iw-ow)*cropX, centring the subject.
+// Mirrors web/lib/framing.ts.
+func CropXForU(u, r float64) float64 {
+	if r >= 1 {
+		return 0.5
+	}
+	x := (u - r/2) / (1 - r)
+	return min(1, max(0, x))
+}
+
+// TrackU returns the interpolated subject centre at absolute time ms,
+// holding the first/last value outside the path. Mirrors web/lib/framing.ts.
+func TrackU(pts []TrackPoint, ms int64) float64 {
+	if len(pts) == 0 {
+		return 0.5
+	}
+	if ms <= pts[0].T {
+		return pts[0].U
+	}
+	for i := 1; i < len(pts); i++ {
+		if ms <= pts[i].T {
+			a, b := pts[i-1], pts[i]
+			if b.T == a.T {
+				return b.U
+			}
+			return a.U + (b.U-a.U)*float64(ms-a.T)/float64(b.T-a.T)
+		}
+	}
+	return pts[len(pts)-1].U
+}
+
 // Segment is a sentence-level grouping of words.
 type Segment struct {
 	Start int64  `json:"s"`

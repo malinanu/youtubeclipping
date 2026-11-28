@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Film, Loader2, Play, Save, Send, Sparkles, Trash2, Type } from "lucide-react";
-import { api, type Aspect, type CaptionStyle, type Clip, type Integration, type Publication, type Word } from "@/lib/api";
+import { Crosshair, Download, Film, Loader2, Play, Save, Send, Sparkles, Trash2, Type, X } from "lucide-react";
+import { api, type Aspect, type CaptionStyle, type Clip, type Integration, type Publication, type TrackState, type Word } from "@/lib/api";
 import { ProgressBar, StatusBadge } from "@/components/Shell";
 import { cn, fileBase, fmtTime, parseTime } from "@/lib/util";
 
@@ -48,6 +48,10 @@ export function ClipPanel({
   onSaved,
   onDeleted,
   onPlay,
+  track,
+  picking,
+  onTrackPick,
+  onTrackClear,
 }: {
   draft: Clip;
   saved: Clip;
@@ -58,6 +62,10 @@ export function ClipPanel({
   onSaved: (c: Clip) => void;
   onDeleted: (id: string) => void;
   onPlay: (s: number, e: number) => void;
+  track: TrackState;
+  picking: boolean;
+  onTrackPick: () => void;
+  onTrackClear: () => void;
 }) {
   const [busy, setBusy] = useState<"" | "save" | "render">("");
   const [error, setError] = useState("");
@@ -66,6 +74,10 @@ export function ClipPanel({
   const dirty = JSON.stringify(stripState(draft)) !== JSON.stringify(stripState(saved));
   const set = (patch: Partial<Clip>) => onDraft({ ...draft, ...patch });
   const rendering = saved.status === "queued" || saved.status === "rendering";
+  const tracked = (saved.cropTrack?.length ?? 0) > 0;
+  const trackBusy = track.status === "queued" || track.status === "running";
+  const outsideTrack =
+    tracked && (draft.startMs < saved.cropTrack[0].t - 500 || draft.endMs > saved.cropTrack[saved.cropTrack.length - 1].t + 500);
 
   const wordsInClip = mergeOverrides(transcriptWords, draft.wordOverrides).filter((w) => w.e > draft.startMs && w.s < draft.endMs);
 
@@ -142,10 +154,50 @@ export function ClipPanel({
         </div>
       </div>
       {draft.aspect !== "16:9" && (
-        <div>
-          <label className="label">Horizontal framing ({Math.round(draft.cropX * 100)}%)</label>
-          <input type="range" min={0} max={1} step={0.005} value={draft.cropX} onChange={(e) => set({ cropX: Number(e.target.value) })} className="w-full accent-[#7c5cff]" />
-          <p className="text-[11px] text-muted">Or drag the frame on the video.</p>
+        <div className="space-y-2">
+          <div>
+            <label className="label">
+              Horizontal framing {tracked ? "(following subject)" : `(${Math.round(draft.cropX * 100)}%)`}
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.005}
+              value={draft.cropX}
+              disabled={tracked}
+              onChange={(e) => set({ cropX: Number(e.target.value) })}
+              className="w-full accent-[#7c5cff] disabled:opacity-40"
+            />
+            <p className="text-[11px] text-muted">{tracked ? "The frame follows the tracked subject." : "Or drag the frame on the video."}</p>
+          </div>
+          {trackBusy ? (
+            <div className="space-y-1">
+              <p className="flex items-center gap-2 text-xs text-muted">
+                <Loader2 size={12} className="animate-spin" /> Tracking subject…
+              </p>
+              <ProgressBar value={track.progress ?? 0} />
+            </div>
+          ) : picking ? (
+            <p className="text-xs text-accent2">Drag a box around the subject on the video (Esc to cancel).</p>
+          ) : tracked ? (
+            <div className="flex gap-2">
+              <button className="btn-ghost flex-1 justify-center" onClick={onTrackPick} title="Pick the subject again">
+                <Crosshair size={14} /> Re-track
+              </button>
+              <button className="btn-ghost flex-1 justify-center" onClick={onTrackClear}>
+                <X size={14} /> Clear tracking
+              </button>
+            </div>
+          ) : (
+            <button className="btn-ghost w-full justify-center" onClick={onTrackPick} title="Pick a character or object; the frame will follow it">
+              <Crosshair size={14} /> Track subject
+            </button>
+          )}
+          {track.status === "failed" && track.error && <p className="text-xs text-red-400">{track.error}</p>}
+          {tracked && outsideTrack && (
+            <p className="text-[11px] text-amber-300">The clip now runs past the tracked part. Re-track to cover the new range.</p>
+          )}
         </div>
       )}
 

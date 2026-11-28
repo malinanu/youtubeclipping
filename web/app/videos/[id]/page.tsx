@@ -7,7 +7,7 @@ import { Player, type PlayerHandle } from "@/components/editor/Player";
 import { Timeline, Trimmer } from "@/components/editor/Timeline";
 import { TranscriptPanel } from "@/components/editor/TranscriptPanel";
 import { ClipPanel, mergeOverrides } from "@/components/editor/ClipPanel";
-import { api, type CaptionStyle, type Clip, type Transcript, type Video } from "@/lib/api";
+import { api, type CaptionStyle, type Clip, type TrackState, type Transcript, type Video } from "@/lib/api";
 import { usePoll, useServerEvents } from "@/lib/events";
 import { cn, fmtTime, needsCookies } from "@/lib/util";
 
@@ -26,7 +26,15 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
   const [suggest, setSuggest] = useState<{ status: string; stage?: string; error?: string; count?: number }>({ status: "idle" });
   const [suggestOpts, setSuggestOpts] = useState({ open: false, instructions: "", replace: true });
   const [error, setError] = useState("");
+  const [tracks, setTracks] = useState<Record<string, TrackState>>({});
+  const [picking, setPicking] = useState<string | null>(null);
   const player = useRef<PlayerHandle>(null);
+
+  // Take a fresh server copy of a clip's tracking path without touching unsaved edits.
+  const applyTrack = useCallback((c: Clip) => {
+    setClips((cs) => cs.map((x) => (x.id === c.id ? { ...x, cropTrack: c.cropTrack } : x)));
+    setDraft((d) => (d && d.id === c.id ? { ...d, cropTrack: c.cropTrack } : d));
+  }, []);
 
   const loadClips = useCallback(() => api.clips(id).then(setClips), [id]);
   useEffect(() => {
@@ -49,6 +57,9 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
     } else if (e.kind === "clip") {
       setClips((cs) => cs.map((c) => (c.id === e.id ? { ...c, status: e.status as Clip["status"], progress: e.progress, error: e.error ?? "" } : c)));
       if (e.status === "done" || e.status === "failed") api.clip(e.id).then((c) => setClips((cs) => cs.map((x) => (x.id === c.id ? c : x))));
+    } else if (e.kind === "track") {
+      setTracks((ts) => ({ ...ts, [e.id]: { status: e.status as TrackState["status"], progress: e.progress, error: e.error } }));
+      if (e.status === "done") api.clip(e.id).then(applyTrack);
     } else if (e.kind === "suggest") {
       setSuggest({ status: e.status, stage: e.stage, error: e.error });
       if (e.status === "done") {
@@ -62,7 +73,16 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
   const videoBusy = !!video && video.status !== "ready" && video.status !== "failed";
   const clipsBusy = clips.some((c) => c.status === "queued" || c.status === "rendering");
   const suggestBusy = suggest.status === "queued" || suggest.status === "running";
-  usePoll(videoBusy || clipsBusy || suggestBusy, live ? 15_000 : 3_000, async () => {
+  const trackBusyIds = Object.entries(tracks)
+    .filter(([, st]) => st.status === "queued" || st.status === "running")
+    .map(([cid]) => cid);
+  usePoll(videoBusy || clipsBusy || suggestBusy || trackBusyIds.length > 0, live ? 15_000 : 3_000, async () => {
+    for (const cid of trackBusyIds) {
+      const st = await api.trackStatus(cid).catch(() => null);
+      if (!st) continue;
+      setTracks((ts) => ({ ...ts, [cid]: st }));
+      if (st.status === "done") api.clip(cid).then(applyTrack);
+    }
     if (videoBusy) {
       const v = await api.video(id).catch(() => null);
       if (v) {
@@ -119,6 +139,8 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
 
   const selectClip = (cid: string) => {
     setSelectedId(cid);
+    setPicking(null);
+    api.trackStatus(cid).then((st) => setTracks((ts) => ({ ...ts, [cid]: st }))).catch(() => {});
     setTab("clips");
     const c = clips.find((x) => x.id === cid);
     if (c) seek(c.startMs);
@@ -261,6 +283,24 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                       onCropX: (x) => setDraft({ ...draft, cropX: x }),
                       captions: draft.captionsEnabled && activeStyle ? { words: captionWords, style: activeStyle } : null,
                       active: t >= draft.startMs && t <= draft.endMs,
+                      track: draft.cropTrack,
+                    }
+                  : null
+              }
+              pick={
+                picking && saved && saved.id === picking
+                  ? {
+                      onCancel: () => setPicking(null),
+                      onBox: async (box, atMs) => {
+                        setPicking(null);
+                        const at = Math.min(saved.endMs, Math.max(saved.startMs, Math.round(atMs)));
+                        setTracks((ts) => ({ ...ts, [saved.id]: { status: "queued", progress: 0 } }));
+                        try {
+                          await api.trackSubject(saved.id, at, box);
+                        } catch (e) {
+                          setTracks((ts) => ({ ...ts, [saved.id]: { status: "failed", error: (e as Error).message } }));
+                        }
+                      },
                     }
                   : null
               }
@@ -425,6 +465,23 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                             setSelectedId(null);
                           }}
                           onPlay={(s, e) => player.current?.playRange(s, e)}
+                          track={tracks[c.id] ?? { status: "idle" }}
+                          picking={picking === c.id}
+                          onTrackPick={() => {
+                            const now = player.current?.time() ?? 0;
+                            if (now < c.startMs || now > c.endMs) seek(c.startMs + Math.min(1000, (c.endMs - c.startMs) / 2));
+                            setTracks((ts) => ({ ...ts, [c.id]: { status: "idle" } }));
+                            setPicking(c.id);
+                          }}
+                          onTrackClear={() => {
+                            api
+                              .clearTrack(c.id)
+                              .then((n) => {
+                                applyTrack(n);
+                                setTracks((ts) => ({ ...ts, [c.id]: { status: "idle" } }));
+                              })
+                              .catch((e) => setError((e as Error).message));
+                          }}
                         />
                       </div>
                     )}

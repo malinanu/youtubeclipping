@@ -289,18 +289,20 @@ type Clip struct {
 	CreatedAt       time.Time    `json:"createdAt"`
 	UpdatedAt       time.Time    `json:"updatedAt"`
 	HasOutput       bool         `json:"hasOutput"`
+	// CropTrack is the subject-tracking path (absolute ms); empty = fixed CropX.
+	CropTrack []media.TrackPoint `json:"cropTrack"`
 }
 
 const clipCols = `id, video_id, start_ms, end_ms, title, description, aspect, crop_x, captions_enabled,
 	caption_style_id, word_overrides, source, ai_score, ai_reason, status, progress, error,
-	output_path, srt_path, thumb_path, rendered_at, created_at, updated_at`
+	output_path, srt_path, thumb_path, rendered_at, created_at, updated_at, crop_track`
 
 func scanClip(r pgx.Row) (*Clip, error) {
 	var c Clip
-	var wo []byte
+	var wo, ct []byte
 	err := r.Scan(&c.ID, &c.VideoID, &c.StartMs, &c.EndMs, &c.Title, &c.Description, &c.Aspect, &c.CropX,
 		&c.CaptionsEnabled, &c.CaptionStyleID, &wo, &c.Source, &c.AIScore, &c.AIReason, &c.Status, &c.Progress,
-		&c.Error, &c.OutputPath, &c.SRTPath, &c.ThumbPath, &c.RenderedAt, &c.CreatedAt, &c.UpdatedAt)
+		&c.Error, &c.OutputPath, &c.SRTPath, &c.ThumbPath, &c.RenderedAt, &c.CreatedAt, &c.UpdatedAt, &ct)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -312,6 +314,12 @@ func scanClip(r pgx.Row) (*Clip, error) {
 	}
 	if c.WordOverrides == nil {
 		c.WordOverrides = []media.Word{}
+	}
+	if len(ct) > 0 {
+		_ = json.Unmarshal(ct, &c.CropTrack)
+	}
+	if c.CropTrack == nil {
+		c.CropTrack = []media.TrackPoint{}
 	}
 	c.HasOutput = c.OutputPath != ""
 	return &c, nil
@@ -393,6 +401,19 @@ func (s *Store) SetClipStatus(ctx context.Context, id, status string, progress f
 func (s *Store) SetClipOutputs(ctx context.Context, id, out, srt, thumb string) error {
 	_, err := s.DB.Exec(ctx, `UPDATE clips SET output_path=$2, srt_path=$3, thumb_path=$4, status='done',
 		progress=1, error='', rendered_at=now(), updated_at=now() WHERE id=$1`, id, out, srt, thumb)
+	return err
+}
+
+// SetClipTrack stores (or, with an empty path, clears) the subject track.
+func (s *Store) SetClipTrack(ctx context.Context, id string, pts []media.TrackPoint) error {
+	var raw []byte
+	if len(pts) > 0 {
+		raw, _ = json.Marshal(pts)
+	}
+	tag, err := s.DB.Exec(ctx, `UPDATE clips SET crop_track=$2, updated_at=now() WHERE id=$1`, id, raw)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 

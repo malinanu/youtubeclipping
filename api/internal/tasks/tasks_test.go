@@ -9,6 +9,7 @@ import (
 
 	"github.com/malinanu/youtubeclipping/api/internal/config"
 	"github.com/malinanu/youtubeclipping/api/internal/ffmpeg"
+	"github.com/malinanu/youtubeclipping/api/internal/media"
 	"github.com/malinanu/youtubeclipping/api/internal/store"
 )
 
@@ -77,6 +78,17 @@ func TestVideoFirst(t *testing.T) {
 	}
 	if _, err := videoFirst([]*ffmpeg.ProbeResult{audio}); err == nil || !strings.Contains(err.Error(), "no video") {
 		t.Fatalf("want no-video error, got %v", err)
+	}
+}
+
+func TestTrackKeys(t *testing.T) {
+	pts := []media.TrackPoint{{T: 1000, U: 0.2}, {T: 5000, U: 0.6}, {T: 9000, U: 0.6}}
+	k := trackKeys(pts, 3000, 7000)
+	if len(k) != 3 || k[0].Sec != 0 || k[1].Sec != 2 || k[2].Sec != 4 {
+		t.Fatalf("%+v", k)
+	}
+	if k[0].U < 0.39 || k[0].U > 0.41 || k[2].U != 0.6 {
+		t.Fatalf("interpolated ends: %+v", k)
 	}
 }
 

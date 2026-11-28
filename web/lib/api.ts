@@ -52,7 +52,13 @@ export type Clip = {
   hasOutput: boolean;
   renderedAt: string | null;
   updatedAt: string;
+  /** Subject-tracking path (absolute ms, u = subject centre 0..1 of width); empty = fixed cropX. */
+  cropTrack: TrackPoint[];
 };
+
+export type TrackPoint = { t: number; u: number };
+export type TrackBox = { x: number; y: number; w: number; h: number };
+export type TrackState = { status: "idle" | "queued" | "running" | "done" | "failed"; progress?: number; error?: string };
 
 export type StyleConfig = {
   font: string;
@@ -105,7 +111,7 @@ export type Publication = {
 export type SystemInfo = { ytdlpVersion: string; whisperModels: string[]; cookiesSet: boolean };
 
 export type ServerEvent = {
-  kind: "video" | "clip" | "suggest" | "publication";
+  kind: "video" | "clip" | "suggest" | "publication" | "track";
   id: string;
   videoId?: string;
   status: string;
@@ -164,6 +170,9 @@ export const api = {
   updateClip: (id: string, c: Partial<Clip>) => request<Clip>("PUT", `/clips/${id}`, c),
   deleteClip: (id: string) => request("DELETE", `/clips/${id}`),
   renderClip: (id: string) => request("POST", `/clips/${id}/render`),
+  trackSubject: (id: string, atMs: number, box: TrackBox) => request("POST", `/clips/${id}/track`, { atMs, box }),
+  trackStatus: (id: string) => request<TrackState>("GET", `/clips/${id}/track`),
+  clearTrack: (id: string) => request<Clip>("DELETE", `/clips/${id}/track`),
   clipFile: (id: string, kind: "mp4" | "srt" | "thumb", download = false, v?: string) =>
     `/api/clips/${id}/file/${kind}?${download ? "download=1&" : ""}v=${encodeURIComponent(v || "")}`,
 
