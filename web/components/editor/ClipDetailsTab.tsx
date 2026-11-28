@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Loader2, Sparkles } from "lucide-react";
+import { Check, Copy, Eye, Globe, Hash, Loader2, Sparkles, Type } from "lucide-react";
+import { Section } from "@/components/editor/Section";
 import { api, YT_CATEGORIES, type Clip, type ClipMeta, type Visibility } from "@/lib/api";
 import { ChipInput } from "@/components/ChipInput";
 import { Counter, charCount } from "@/components/Counter";
@@ -73,124 +74,132 @@ export function ClipDetailsTab({ draft, set }: { draft: Clip; set: (p: Partial<C
       {ai.confirm && <p className="-mt-2 text-xs text-amber-300">This replaces your current title, description, hashtags and tags.</p>}
       {ai.error && <p className="-mt-2 text-xs text-red-400">{ai.error}</p>}
 
-      <div>
-        <div className="mb-1 flex items-center">
-          <label htmlFor="clip-title" className="label mb-0">
-            Title
-          </label>
-          <Counter n={titleLen} max={TITLE_MAX} warn={TITLE_WARN} />
+      <Section title="Text" icon={Type}>
+        <div>
+          <div className="mb-1 flex items-center">
+            <label htmlFor="clip-title" className="label mb-0">
+              Title
+            </label>
+            <Counter n={titleLen} max={TITLE_MAX} warn={TITLE_WARN} />
+          </div>
+          <input
+            id="clip-title"
+            className={cn("input", titleLen > TITLE_MAX && "border-red-500")}
+            value={draft.title}
+            onChange={(e) => set({ title: e.target.value })}
+            placeholder="e.g. Last squad alive… then this happened"
+          />
+          {titleLen > TITLE_MAX ? (
+            <p className="mt-1 text-[11px] text-red-400">YouTube allows {TITLE_MAX} characters. Shorten the title to save.</p>
+          ) : titleLen > TITLE_WARN ? (
+            <p className="mt-1 text-[11px] text-amber-300">Long titles get cut off on phones. Put the hook in the first 40 characters.</p>
+          ) : null}
         </div>
-        <input
-          id="clip-title"
-          className={cn("input", titleLen > TITLE_MAX && "border-red-500")}
-          value={draft.title}
-          onChange={(e) => set({ title: e.target.value })}
-          placeholder="e.g. Last squad alive… then this happened"
-        />
-        {titleLen > TITLE_MAX ? (
-          <p className="mt-1 text-[11px] text-red-400">YouTube allows {TITLE_MAX} characters. Shorten the title to save.</p>
-        ) : titleLen > TITLE_WARN ? (
-          <p className="mt-1 text-[11px] text-amber-300">Long titles get cut off on phones. Put the hook in the first 40 characters.</p>
-        ) : null}
-      </div>
 
-      <div>
-        <div className="mb-1 flex items-center">
-          <label htmlFor="clip-desc" className="label mb-0">
-            Description
-          </label>
-          <Counter n={charCount(draft.description)} max={DESC_MAX} />
+        <div>
+          <div className="mb-1 flex items-center">
+            <label htmlFor="clip-desc" className="label mb-0">
+              Description
+            </label>
+            <Counter n={charCount(draft.description)} max={DESC_MAX} />
+          </div>
+          <textarea
+            id="clip-desc"
+            className="input min-h-24 field-sizing-content"
+            value={draft.description}
+            onChange={(e) => set({ description: e.target.value })}
+            placeholder="What happens in this clip, then a call to action (e.g. Follow for more DMZ)."
+          />
         </div>
-        <textarea
-          id="clip-desc"
-          className="input min-h-24 field-sizing-content"
-          value={draft.description}
-          onChange={(e) => set({ description: e.target.value })}
-          placeholder="What happens in this clip, then a call to action (e.g. Follow for more DMZ)."
+      </Section>
+
+      <Section title="Discovery" icon={Hash}>
+        <ChipInput
+          label="Hashtags"
+          prefix="#"
+          values={meta.hashtags}
+          onChange={(hashtags) => setMeta({ hashtags })}
+          clean={cleanHashtag}
+          placeholder="Shorts, DMZ, Warzone…"
+          aside={<Counter n={meta.hashtags.length} max={15} warn={5} />}
+          hint={
+            <span className="flex flex-wrap items-center gap-x-2">
+              The first 3 show above your title.
+              {missingShorts && (
+                <button type="button" className="text-accent2 hover:underline" onClick={() => setMeta({ hashtags: ["Shorts", ...meta.hashtags] })}>
+                  Add #Shorts
+                </button>
+              )}
+            </span>
+          }
         />
-      </div>
 
-      <ChipInput
-        label="Hashtags"
-        prefix="#"
-        values={meta.hashtags}
-        onChange={(hashtags) => setMeta({ hashtags })}
-        clean={cleanHashtag}
-        placeholder="Shorts, DMZ, Warzone…"
-        aside={<Counter n={meta.hashtags.length} max={15} warn={5} />}
-        hint={
-          <span className="flex flex-wrap items-center gap-x-2">
-            The first 3 show above your title.
-            {missingShorts && (
-              <button type="button" className="text-accent2 hover:underline" onClick={() => setMeta({ hashtags: ["Shorts", ...meta.hashtags] })}>
-                Add #Shorts
-              </button>
-            )}
-          </span>
-        }
-      />
+        <ChipInput
+          label="Tags"
+          values={meta.tags}
+          onChange={(tags) => setMeta({ tags })}
+          clean={cleanTag}
+          placeholder="dmz, call of duty, warzone clutch…"
+          aside={<Counter n={tagLen} max={TAGS_MAX} warn={450} />}
+          hint={
+            tagLen > TAGS_MAX ? (
+              <span className="text-red-400">YouTube allows {TAGS_MAX} characters of tags in total. Remove a few.</span>
+            ) : (
+              "Search words people type. Press Enter or comma to add; paste a comma list."
+            )
+          }
+        />
+      </Section>
 
-      <ChipInput
-        label="Tags"
-        values={meta.tags}
-        onChange={(tags) => setMeta({ tags })}
-        clean={cleanTag}
-        placeholder="dmz, call of duty, warzone clutch…"
-        aside={<Counter n={tagLen} max={TAGS_MAX} warn={450} />}
-        hint={
-          tagLen > TAGS_MAX ? (
-            <span className="text-red-400">YouTube allows {TAGS_MAX} characters of tags in total. Remove a few.</span>
-          ) : (
-            "Search words people type. Press Enter or comma to add; paste a comma list."
-          )
-        }
-      />
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="sm:col-span-2">
-          <span className="label">Visibility</span>
-          <div className="grid grid-cols-3 gap-1" role="radiogroup" aria-label="Visibility">
-            {(["public", "unlisted", "private"] as Visibility[]).map((v) => (
-              <button
-                key={v}
-                role="radio"
-                aria-checked={meta.visibility === v}
-                className={cn("btn justify-center border capitalize", meta.visibility === v ? "border-accent bg-accent/20" : "border-line bg-panel2")}
-                onClick={() => setMeta({ visibility: v })}
-              >
-                {v}
-              </button>
-            ))}
+      <Section title="Publishing" icon={Globe}>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <span className="label">Visibility</span>
+            <div className="grid grid-cols-3 gap-1" role="radiogroup" aria-label="Visibility">
+              {(["public", "unlisted", "private"] as Visibility[]).map((v) => (
+                <button
+                  key={v}
+                  role="radio"
+                  aria-checked={meta.visibility === v}
+                  className={cn("btn justify-center border capitalize", meta.visibility === v ? "border-accent bg-accent/20" : "border-line bg-panel2")}
+                  onClick={() => setMeta({ visibility: v })}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label htmlFor="clip-cat" className="label">
+              Category
+            </label>
+            <select id="clip-cat" className="input" value={meta.category} onChange={(e) => setMeta({ category: e.target.value })}>
+              {YT_CATEGORIES.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <span className="label">Audience</span>
+            <label className="flex h-10 items-center gap-2 text-sm">
+              <input type="checkbox" checked={meta.madeForKids} onChange={(e) => setMeta({ madeForKids: e.target.checked })} />
+              Made for kids
+            </label>
           </div>
         </div>
-        <div>
-          <label htmlFor="clip-cat" className="label">
-            Category
-          </label>
-          <select id="clip-cat" className="input" value={meta.category} onChange={(e) => setMeta({ category: e.target.value })}>
-            {YT_CATEGORIES.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <span className="label">Audience</span>
-          <label className="flex h-10 items-center gap-2 text-sm">
-            <input type="checkbox" checked={meta.madeForKids} onChange={(e) => setMeta({ madeForKids: e.target.checked })} />
-            Made for kids
-          </label>
-        </div>
-      </div>
+      </Section>
 
-      <ShortsPreview draft={draft} />
+      <Section title="Preview & copy" icon={Eye}>
+        <ShortsPreview draft={draft} />
 
-      <div className="grid grid-cols-3 gap-2">
-        <CopyButton label="Title" text={draft.title} />
-        <CopyButton label="Description" text={[draft.description.trim(), hashtagLine(meta)].filter(Boolean).join("\n\n")} />
-        <CopyButton label="Tags" text={meta.tags.join(", ")} />
-      </div>
+        <div className="grid grid-cols-3 gap-2">
+          <CopyButton label="Title" text={draft.title} />
+          <CopyButton label="Description" text={[draft.description.trim(), hashtagLine(meta)].filter(Boolean).join("\n\n")} />
+          <CopyButton label="Tags" text={meta.tags.join(", ")} />
+        </div>
+      </Section>
     </div>
   );
 }
@@ -200,7 +209,6 @@ function ShortsPreview({ draft }: { draft: Clip }) {
   const tags = draft.meta.hashtags.slice(0, 3).map((h) => `#${h}`);
   return (
     <div>
-      <span className="label">Preview</span>
       <div className="mx-auto w-full max-w-[260px] overflow-hidden rounded-2xl border border-line bg-black">
         <div className="relative aspect-[9/10] bg-gradient-to-b from-panel2 to-black">
           <div className="absolute inset-x-0 bottom-0 space-y-1 p-3">
