@@ -7,6 +7,7 @@ import { Player, type PlayerHandle } from "@/components/editor/Player";
 import { Timeline, Trimmer } from "@/components/editor/Timeline";
 import { TranscriptPanel } from "@/components/editor/TranscriptPanel";
 import { ClipPanel, mergeOverrides } from "@/components/editor/ClipPanel";
+import { detailsReady } from "@/components/editor/ClipDetailsTab";
 import { api, type CaptionStyle, type Clip, type TrackState, type Transcript, type Video } from "@/lib/api";
 import { usePoll, useServerEvents } from "@/lib/events";
 import { cn, fmtTime, needsCookies } from "@/lib/util";
@@ -445,6 +446,9 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                       <div className="flex flex-col items-end gap-1">
                         <StatusBadge status={c.status} />
                         {c.source === "ai" && <span className="text-[11px] text-violet-300">★ {Math.round(c.aiScore)}</span>}
+                        <span className={cn("text-[11px]", detailsReady(c) ? "text-emerald-400" : "text-muted")} title={detailsReady(c) ? "Shorts details ready" : "Shorts details missing"}>
+                          {detailsReady(c) ? "details ✓" : "no details"}
+                        </span>
                       </div>
                     </button>
                     {c.id === selectedId && draft && draft.id === c.id && (

@@ -88,6 +88,7 @@ func (s *Server) Router() *gin.Engine {
 	p.POST("/clips/:id/render", s.withUUID(s.renderClip))
 	p.GET("/clips/:id/file/:kind", s.withUUID(s.serveClipFile))
 	p.POST("/clips/:id/track", s.withUUID(s.startTrack))
+	p.POST("/clips/:id/meta/generate", s.withUUID(s.generateMeta))
 	p.GET("/clips/:id/track", s.withUUID(s.trackStatus))
 	p.DELETE("/clips/:id/track", s.withUUID(s.clearTrack))
 	p.GET("/clips/:id/publications", s.withUUID(s.listPublications))
@@ -400,8 +401,13 @@ func validateClip(in *store.ClipInput, durMs int64) error {
 	if in.CaptionStyleID != nil && !uuidRe.MatchString(*in.CaptionStyleID) {
 		in.CaptionStyleID = nil
 	}
-	if len(in.Title) > 300 {
-		in.Title = in.Title[:300]
+	in.Title = strings.TrimSpace(in.Title)
+	in.Description = strings.TrimSpace(in.Description)
+	if err := store.ValidateText(in.Title, in.Description); err != nil {
+		return err
+	}
+	if err := in.Meta.Normalize(); err != nil {
+		return err
 	}
 	if len(in.WordOverrides) > 20000 {
 		return errors.New("too many word overrides")
@@ -420,6 +426,10 @@ func (s *Server) createClip(c *gin.Context) {
 	if err := c.ShouldBindJSON(&in); err != nil {
 		bad(c, "invalid body")
 		return
+	}
+	if in.Meta.Empty() {
+		st, _ := s.Store.GetSettings(ctx)
+		in.Meta = tasks.Resolve(s.Cfg, st).ShortsDefaults
 	}
 	if err := validateClip(&in, v.DurationMs); err != nil {
 		bad(c, err.Error())
@@ -461,7 +471,7 @@ func (s *Server) updateClip(c *gin.Context) {
 	}
 	in := store.ClipInput{StartMs: cur.StartMs, EndMs: cur.EndMs, Title: cur.Title, Description: cur.Description,
 		Aspect: cur.Aspect, CropX: cur.CropX, CaptionsEnabled: cur.CaptionsEnabled, CaptionStyleID: cur.CaptionStyleID,
-		WordOverrides: cur.WordOverrides}
+		WordOverrides: cur.WordOverrides, Meta: cur.Meta}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		bad(c, "invalid body")
 		return
@@ -527,6 +537,10 @@ func (s *Server) serveClipFile(c *gin.Context) {
 		rel, name, ctype = cl.SRTPath, base+".srt", "application/x-subrip"
 	case "thumb":
 		rel, name, ctype = cl.ThumbPath, base+".jpg", "image/jpeg"
+	case "meta":
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, base+" - details.txt"))
+		c.Data(200, "text/plain; charset=utf-8", []byte(store.UploadText(cl.Title, cl.Description, cl.Meta)))
+		return
 	default:
 		bad(c, "unknown file kind")
 		return
@@ -599,6 +613,63 @@ func rfc5987(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// ---------- Shorts details ----------
+
+// generateMeta drafts title, description, hashtags and tags with the AI
+// provider. Nothing is saved: the editor reviews and saves.
+func (s *Server) generateMeta(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
+	defer cancel()
+	cl, err := s.Store.GetClip(ctx, c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	v, err := s.Store.GetVideo(ctx, cl.VideoID)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	var in struct {
+		StartMs int64  `json:"startMs"`
+		EndMs   int64  `json:"endMs"`
+		Title   string `json:"title"`
+	}
+	_ = c.ShouldBindJSON(&in)
+	start, end := cl.StartMs, cl.EndMs
+	if in.EndMs > in.StartMs && in.StartMs >= 0 { // unsaved range from the editor
+		start, end = in.StartMs, in.EndMs
+	}
+	title := cl.Title
+	if strings.TrimSpace(in.Title) != "" {
+		title = in.Title
+	}
+	var text strings.Builder
+	if tr, err := s.Store.GetTranscript(ctx, v.ID); err == nil {
+		for _, w := range media.WordsInRange(media.MergeOverrides(tr.Words, cl.WordOverrides), start, end) {
+			text.WriteString(w.Text)
+			text.WriteByte(' ')
+		}
+	}
+	st, _ := s.Store.GetSettings(ctx)
+	eff := tasks.Resolve(s.Cfg, st)
+	provider, key, model := eff.SuggestProvider()
+	m, err := llm.GenerateMeta(ctx, llm.Options{Provider: provider, APIKey: key, Model: model}, llm.MetaInput{
+		VideoTitle: v.Title, Channel: v.Channel, ClipTitle: title,
+		Transcript: strings.TrimSpace(text.String()), Instructions: eff.SuggestInstruction,
+	})
+	if err != nil {
+		if errors.Is(err, llm.ErrNoAPIKey) {
+			bad(c, "Add a Gemini or Anthropic API key in Settings to write details with AI")
+			return
+		}
+		c.JSON(502, gin.H{"error": err.Error()})
+		return
+	}
+	meta := tasks.AIClipMeta(eff.ShortsDefaults, m.Hashtags, m.Tags)
+	c.JSON(200, gin.H{"title": m.Title, "description": m.Description, "hashtags": meta.Hashtags, "tags": meta.Tags})
 }
 
 // ---------- subject tracking ----------
@@ -840,6 +911,8 @@ func (s *Server) getSettings(c *gin.Context) {
 		"postizUrl":     eff.PostizURL,
 		"suggestMinSec": eff.SuggestMinSec, "suggestMaxSec": eff.SuggestMaxSec, "suggestCount": eff.SuggestCount,
 		"suggestInstructions": eff.SuggestInstruction, "autoSuggest": eff.AutoSuggest,
+		"shortsHashtags": eff.ShortsDefaults.Hashtags, "shortsTags": eff.ShortsDefaults.Tags,
+		"shortsCategory": eff.ShortsDefaults.Category, "shortsVisibility": eff.ShortsDefaults.Visibility,
 		"secrets": gin.H{
 			"anthropicApiKey": mask(eff.AnthropicAPIKey), "openaiApiKey": mask(eff.OpenAIAPIKey),
 			"geminiApiKey": mask(eff.GeminiAPIKey),
@@ -879,6 +952,14 @@ func (s *Server) putSettings(c *gin.Context) {
 	if next.AutoSuggest == nil {
 		next.AutoSuggest = cur.AutoSuggest
 	}
+	defaults := store.ClipMeta{Hashtags: next.ShortsHashtags, Tags: next.ShortsTags,
+		Category: next.ShortsCategory, Visibility: next.ShortsVisibility}
+	if err := defaults.Normalize(); err != nil {
+		bad(c, "Shorts defaults: "+err.Error())
+		return
+	}
+	next.ShortsHashtags, next.ShortsTags = defaults.Hashtags, defaults.Tags
+	next.ShortsCategory, next.ShortsVisibility = defaults.Category, defaults.Visibility
 	for _, k := range in.ClearSecrets {
 		switch k {
 		case "anthropicApiKey":

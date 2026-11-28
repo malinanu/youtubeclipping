@@ -17,12 +17,14 @@ import (
 )
 
 type Suggestion struct {
-	StartSec float64 `json:"start"`
-	EndSec   float64 `json:"end"`
-	Title    string  `json:"title"`
-	Hook     string  `json:"hook"`
-	Reason   string  `json:"reason"`
-	Score    float64 `json:"score"`
+	StartSec float64  `json:"start"`
+	EndSec   float64  `json:"end"`
+	Title    string   `json:"title"`
+	Hook     string   `json:"hook"`
+	Reason   string   `json:"reason"`
+	Score    float64  `json:"score"`
+	Hashtags []string `json:"hashtags,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
 }
 
 const (
@@ -82,8 +84,12 @@ var schema = map[string]any{
 					"hook":   map[string]any{"type": "string", "description": "The opening line or idea that grabs attention"},
 					"reason": map[string]any{"type": "string", "description": "Why this segment works as a standalone clip"},
 					"score":  map[string]any{"type": "number", "description": "Virality potential 0-100"},
+					"hashtags": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+						"description": "2-4 relevant hashtags for YouTube Shorts, without #"},
+					"tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+						"description": "6-12 short YouTube search tags"},
 				},
-				"required":             []string{"start", "end", "title", "hook", "reason", "score"},
+				"required":             []string{"start", "end", "title", "hook", "reason", "score", "hashtags", "tags"},
 				"additionalProperties": false,
 			},
 		},
@@ -161,6 +167,27 @@ type completer interface {
 	complete(ctx context.Context, system, user string) (string, error)
 }
 
+// newCompleter builds the provider's completer for one output shape.
+func newCompleter(opt Options, spec outputSpec) (completer, error) {
+	switch opt.Provider {
+	case ProviderClaude, "":
+		if opt.Model == "" {
+			opt.Model = DefaultClaudeModel
+		}
+		c := newClaude(opt)
+		c.spec = spec
+		return c, nil
+	case ProviderGemini:
+		if opt.Model == "" {
+			opt.Model = DefaultGeminiModel
+		}
+		g := newGemini(opt)
+		g.spec = spec
+		return g, nil
+	}
+	return nil, fmt.Errorf("%w: unknown AI provider %q", ErrNoAPIKey, opt.Provider)
+}
+
 // Suggest asks the configured LLM for highlight clips and snaps them to word boundaries.
 func Suggest(ctx context.Context, opt Options, words []media.Word) ([]Suggestion, error) {
 	if opt.Provider == "" {
@@ -182,20 +209,9 @@ func Suggest(ctx context.Context, opt Options, words []media.Word) ([]Suggestion
 		opt.Count = 8
 	}
 
-	var llm completer
-	switch opt.Provider {
-	case ProviderClaude:
-		if opt.Model == "" {
-			opt.Model = DefaultClaudeModel
-		}
-		llm = newClaude(opt)
-	case ProviderGemini:
-		if opt.Model == "" {
-			opt.Model = DefaultGeminiModel
-		}
-		llm = newGemini(opt)
-	default:
-		return nil, fmt.Errorf("%w: unknown AI provider %q", ErrNoAPIKey, opt.Provider)
+	llm, err := newCompleter(opt, clipSpec)
+	if err != nil {
+		return nil, err
 	}
 
 	if opt.WindowSec <= 0 {
@@ -283,6 +299,7 @@ func providerKeyHint(p string) string {
 type claudeCompleter struct {
 	client anthropic.Client
 	model  string
+	spec   outputSpec
 }
 
 func newClaude(opt Options) *claudeCompleter {
@@ -290,7 +307,7 @@ func newClaude(opt Options) *claudeCompleter {
 	if opt.BaseURL != "" {
 		reqOpts = append(reqOpts, option.WithBaseURL(opt.BaseURL))
 	}
-	return &claudeCompleter{client: anthropic.NewClient(reqOpts...), model: opt.Model}
+	return &claudeCompleter{client: anthropic.NewClient(reqOpts...), model: opt.Model, spec: clipSpec}
 }
 
 func (c *claudeCompleter) complete(ctx context.Context, system, user string) (string, error) {
@@ -301,7 +318,7 @@ func (c *claudeCompleter) complete(ctx context.Context, system, user string) (st
 		Messages:  []anthropic.BetaMessageParam{anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(user))},
 		OutputConfig: anthropic.BetaOutputConfigParam{
 			Effort: anthropic.BetaOutputConfigEffortMedium,
-			Format: anthropic.BetaJSONOutputFormatParam{Schema: schema},
+			Format: anthropic.BetaJSONOutputFormatParam{Schema: c.spec.schema},
 		},
 		// Re-serve on a fallback model if the primary declines (e.g. classifier false positive).
 		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),

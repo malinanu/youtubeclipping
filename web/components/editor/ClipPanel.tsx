@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Crosshair, Download, Film, Loader2, Play, Save, Send, Sparkles, Trash2, Type, X } from "lucide-react";
+import { Crosshair, Download, FileText, Film, Loader2, Play, Save, Send, Sparkles, Trash2, Type, X } from "lucide-react";
+import { ClipDetailsTab, detailsReady, hashtagLine } from "@/components/editor/ClipDetailsTab";
 import { api, type Aspect, type CaptionStyle, type Clip, type Integration, type Publication, type TrackState, type Word } from "@/lib/api";
 import { ProgressBar, StatusBadge } from "@/components/Shell";
 import { cn, fileBase, fmtTime, parseTime } from "@/lib/util";
@@ -71,13 +72,22 @@ export function ClipPanel({
   const [error, setError] = useState("");
   const [editWords, setEditWords] = useState(false);
   const [videoErr, setVideoErr] = useState<string | null>(null);
+  const [tab, setTabState] = useState<Tab>("edit");
+  useEffect(() => setTabState(loadTab()), []);
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    try {
+      sessionStorage.setItem(TAB_KEY, t);
+    } catch {
+      /* storage unavailable */
+    }
+  };
   const dirty = JSON.stringify(stripState(draft)) !== JSON.stringify(stripState(saved));
   const set = (patch: Partial<Clip>) => onDraft({ ...draft, ...patch });
   const rendering = saved.status === "queued" || saved.status === "rendering";
   const tracked = (saved.cropTrack?.length ?? 0) > 0;
   const trackBusy = track.status === "queued" || track.status === "running";
-  const outsideTrack =
-    tracked && (draft.startMs < saved.cropTrack[0].t - 500 || draft.endMs > saved.cropTrack[saved.cropTrack.length - 1].t + 500);
+  const outsideTrack = tracked && (draft.startMs < saved.cropTrack[0].t - 500 || draft.endMs > saved.cropTrack[saved.cropTrack.length - 1].t + 500);
 
   const wordsInClip = mergeOverrides(transcriptWords, draft.wordOverrides).filter((w) => w.e > draft.startMs && w.s < draft.endMs);
 
@@ -96,13 +106,31 @@ export function ClipPanel({
     }
   }
 
+  // Ctrl/Cmd+S saves.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (dirty && !busy) void save();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   async function render() {
     if (dirty && !(await save())) return;
     setBusy("render");
     setError("");
     try {
       await api.renderClip(draft.id);
-      onSaved({ ...saved, ...stripState(draft), status: "queued", progress: 0, error: "" });
+      onSaved({
+        ...saved,
+        ...stripState(draft),
+        status: "queued",
+        progress: 0,
+        error: "",
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -113,173 +141,243 @@ export function ClipPanel({
   const dur = (draft.endMs - draft.startMs) / 1000;
   const version = saved.renderedAt || "";
 
+  const ready = detailsReady(draft);
   return (
-    <div className="space-y-4 p-3">
-      <div className="flex items-center gap-2">
-        <StatusBadge status={saved.status} />
-        {saved.source === "ai" && (
-          <span className="flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-semibold text-violet-300" title={saved.aiReason}>
-            <Sparkles size={11} /> AI {Math.round(saved.aiScore)}
-          </span>
-        )}
-        <span className="ml-auto font-mono text-xs text-muted">{dur.toFixed(1)}s</span>
-      </div>
-      {saved.aiReason && <p className="rounded-md bg-panel2 p-2 text-xs text-muted">{saved.aiReason}</p>}
+    <div className="flex flex-col">
+      <div className="space-y-4 p-3">
+        <div className="flex items-center gap-2">
+          <StatusBadge status={saved.status} />
+          {saved.source === "ai" && (
+            <span className="flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-semibold text-violet-300" title={saved.aiReason}>
+              <Sparkles size={11} /> AI {Math.round(saved.aiScore)}
+            </span>
+          )}
+          {dirty && <span className="text-[11px] text-amber-300">● Unsaved</span>}
+          <span className="ml-auto font-mono text-xs text-muted">{dur.toFixed(1)}s</span>
+        </div>
+        {saved.aiReason && <p className="rounded-md bg-panel2 p-2 text-xs text-muted">{saved.aiReason}</p>}
 
-      <div>
-        <label className="label">Title</label>
-        <input className="input" value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="Clip title" />
-      </div>
-      <div>
-        <label className="label">Description / hook</label>
-        <textarea className="input min-h-16" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-        <TimeInput label="Start" ms={draft.startMs} onChange={(v) => set({ startMs: Math.min(v, draft.endMs - 500) })} onFromPlayhead={() => set({ startMs: Math.round(playhead()) })} />
-        <TimeInput label="End" ms={draft.endMs} onChange={(v) => set({ endMs: Math.max(v, draft.startMs + 500) })} onFromPlayhead={() => set({ endMs: Math.round(playhead()) })} />
-      </div>
-      <button className="btn-ghost w-full justify-center" onClick={() => onPlay(draft.startMs, draft.endMs)}>
-        <Play size={14} /> Preview clip
-      </button>
-
-      <div>
-        <label className="label">Format</label>
-        <div className="grid grid-cols-3 gap-1">
-          {(["9:16", "1:1", "16:9"] as Aspect[]).map((a) => (
-            <button key={a} className={cn("btn justify-center border", draft.aspect === a ? "border-accent bg-accent/20" : "border-line bg-panel2")} onClick={() => set({ aspect: a })}>
-              {a}
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-panel2 p-1" role="tablist" aria-label="Clip sections">
+          {(
+            [
+              ["edit", "Edit", null],
+              ["details", "Details", ready ? "bg-emerald-400" : "bg-amber-300"],
+              ["export", "Export", saved.hasOutput ? "bg-emerald-400" : null],
+            ] as [Tab, string, string | null][]
+          ).map(([t, label, dot]) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={tab === t}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-sm transition-colors",
+                tab === t ? "bg-bg font-medium text-white shadow" : "text-muted hover:text-white",
+              )}
+              onClick={() => setTab(t)}
+            >
+              {label}
+              {dot && <span className={cn("h-1.5 w-1.5 rounded-full", dot)} aria-hidden />}
             </button>
           ))}
         </div>
-      </div>
-      {draft.aspect !== "16:9" && (
-        <div className="space-y-2">
-          <div>
-            <label className="label">
-              Horizontal framing {tracked ? "(following subject)" : `(${Math.round(draft.cropX * 100)}%)`}
-            </label>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.005}
-              value={draft.cropX}
-              disabled={tracked}
-              onChange={(e) => set({ cropX: Number(e.target.value) })}
-              className="w-full accent-[#7c5cff] disabled:opacity-40"
-            />
-            <p className="text-[11px] text-muted">{tracked ? "The frame follows the tracked subject." : "Or drag the frame on the video."}</p>
-          </div>
-          {trackBusy ? (
-            <div className="space-y-1">
-              <p className="flex items-center gap-2 text-xs text-muted">
-                <Loader2 size={12} className="animate-spin" /> Tracking subject…
-              </p>
-              <ProgressBar value={track.progress ?? 0} />
-            </div>
-          ) : picking ? (
-            <p className="text-xs text-accent2">Drag a box around the subject on the video (Esc to cancel).</p>
-          ) : tracked ? (
-            <div className="flex gap-2">
-              <button className="btn-ghost flex-1 justify-center" onClick={onTrackPick} title="Pick the subject again">
-                <Crosshair size={14} /> Re-track
-              </button>
-              <button className="btn-ghost flex-1 justify-center" onClick={onTrackClear}>
-                <X size={14} /> Clear tracking
-              </button>
-            </div>
-          ) : (
-            <button className="btn-ghost w-full justify-center" onClick={onTrackPick} title="Pick a character or object; the frame will follow it">
-              <Crosshair size={14} /> Track subject
-            </button>
-          )}
-          {track.status === "failed" && track.error && <p className="text-xs text-red-400">{track.error}</p>}
-          {tracked && outsideTrack && (
-            <p className="text-[11px] text-amber-300">The clip now runs past the tracked part. Re-track to cover the new range.</p>
-          )}
-        </div>
-      )}
 
-      <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={draft.captionsEnabled} onChange={(e) => set({ captionsEnabled: e.target.checked })} /> Burn in captions
-        </label>
-        {draft.captionsEnabled && (
+        {tab === "details" && <ClipDetailsTab draft={draft} set={set} />}
+
+        {tab === "edit" && (
           <>
-            <select className="input" value={draft.captionStyleId || ""} onChange={(e) => set({ captionStyleId: e.target.value || null })}>
-              {styles.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                  {s.isDefault ? " (default)" : ""}
-                </option>
-              ))}
-            </select>
-            <button className="btn-ghost w-full justify-center" onClick={() => setEditWords((v) => !v)}>
-              <Type size={14} /> {editWords ? "Hide" : "Fix"} caption text ({wordsInClip.length} words)
-            </button>
-            {editWords && (
-              <WordEditor
-                words={wordsInClip}
-                overridden={draft.wordOverrides.length > 0}
-                onChange={(ws) => set({ wordOverrides: ws })}
-                onReset={() => set({ wordOverrides: [] })}
+            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+              <TimeInput
+                label="Start"
+                ms={draft.startMs}
+                onChange={(v) => set({ startMs: Math.min(v, draft.endMs - 500) })}
+                onFromPlayhead={() => set({ startMs: Math.round(playhead()) })}
               />
+              <TimeInput
+                label="End"
+                ms={draft.endMs}
+                onChange={(v) => set({ endMs: Math.max(v, draft.startMs + 500) })}
+                onFromPlayhead={() => set({ endMs: Math.round(playhead()) })}
+              />
+            </div>
+            <button className="btn-ghost w-full justify-center" onClick={() => onPlay(draft.startMs, draft.endMs)}>
+              <Play size={14} /> Preview clip
+            </button>
+
+            <div>
+              <label className="label">Format</label>
+              <div className="grid grid-cols-3 gap-1">
+                {(["9:16", "1:1", "16:9"] as Aspect[]).map((a) => (
+                  <button
+                    key={a}
+                    className={cn("btn justify-center border", draft.aspect === a ? "border-accent bg-accent/20" : "border-line bg-panel2")}
+                    onClick={() => set({ aspect: a })}
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {draft.aspect !== "16:9" && (
+              <div className="space-y-2">
+                <div>
+                  <label className="label">Horizontal framing {tracked ? "(following subject)" : `(${Math.round(draft.cropX * 100)}%)`}</label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.005}
+                    value={draft.cropX}
+                    disabled={tracked}
+                    onChange={(e) => set({ cropX: Number(e.target.value) })}
+                    className="w-full accent-[#7c5cff] disabled:opacity-40"
+                  />
+                  <p className="text-[11px] text-muted">{tracked ? "The frame follows the tracked subject." : "Or drag the frame on the video."}</p>
+                </div>
+                {trackBusy ? (
+                  <div className="space-y-1">
+                    <p className="flex items-center gap-2 text-xs text-muted">
+                      <Loader2 size={12} className="animate-spin" /> Tracking subject…
+                    </p>
+                    <ProgressBar value={track.progress ?? 0} />
+                  </div>
+                ) : picking ? (
+                  <p className="text-xs text-accent2">Drag a box around the subject on the video (Esc to cancel).</p>
+                ) : tracked ? (
+                  <div className="flex gap-2">
+                    <button className="btn-ghost flex-1 justify-center" onClick={onTrackPick} title="Pick the subject again">
+                      <Crosshair size={14} /> Re-track
+                    </button>
+                    <button className="btn-ghost flex-1 justify-center" onClick={onTrackClear}>
+                      <X size={14} /> Clear tracking
+                    </button>
+                  </div>
+                ) : (
+                  <button className="btn-ghost w-full justify-center" onClick={onTrackPick} title="Pick a character or object; the frame will follow it">
+                    <Crosshair size={14} /> Track subject
+                  </button>
+                )}
+                {track.status === "failed" && track.error && <p className="text-xs text-red-400">{track.error}</p>}
+                {tracked && outsideTrack && (
+                  <p className="text-[11px] text-amber-300">The clip now runs past the tracked part. Re-track to cover the new range.</p>
+                )}
+              </div>
             )}
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={draft.captionsEnabled} onChange={(e) => set({ captionsEnabled: e.target.checked })} /> Burn in captions
+              </label>
+              {draft.captionsEnabled && (
+                <>
+                  <select className="input" value={draft.captionStyleId || ""} onChange={(e) => set({ captionStyleId: e.target.value || null })}>
+                    {styles.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                        {s.isDefault ? " (default)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="btn-ghost w-full justify-center" onClick={() => setEditWords((v) => !v)}>
+                    <Type size={14} /> {editWords ? "Hide" : "Fix"} caption text ({wordsInClip.length} words)
+                  </button>
+                  {editWords && (
+                    <WordEditor
+                      words={wordsInClip}
+                      overridden={draft.wordOverrides.length > 0}
+                      onChange={(ws) => set({ wordOverrides: ws })}
+                      onReset={() => set({ wordOverrides: [] })}
+                    />
+                  )}
+                </>
+              )}
+            </div>
           </>
         )}
+
+        {tab === "export" && (
+          <>
+            {!saved.hasOutput && !rendering && (
+              <p className="rounded-md bg-panel2 p-3 text-sm text-muted">Render the clip to preview, download and publish it.</p>
+            )}
+            {rendering && (
+              <div className="space-y-1">
+                <p className="flex items-center gap-2 text-xs text-muted">
+                  <Loader2 size={12} className="animate-spin" /> Rendering…
+                </p>
+                <ProgressBar value={saved.progress} />
+              </div>
+            )}
+            {saved.hasOutput && !rendering && (
+              <div className="space-y-2 rounded-lg border border-line p-2">
+                <video
+                  key={version}
+                  src={api.clipFile(saved.id, "mp4", false, version)}
+                  poster={api.clipFile(saved.id, "thumb", false, version)}
+                  onError={() => setVideoErr(version)}
+                  onLoadedData={() => setVideoErr(null)}
+                  controls
+                  className={cn("mx-auto max-h-[420px] rounded bg-black", saved.aspect === "16:9" ? "w-full" : "h-[420px]")}
+                />
+                <div className="flex gap-2">
+                  <a className="btn-ghost flex-1 justify-center" href={api.clipFile(saved.id, "mp4", true, version)} download={`${fileBase(saved.title)}.mp4`}>
+                    <Download size={14} /> MP4
+                  </a>
+                  <a className="btn-ghost flex-1 justify-center" href={api.clipFile(saved.id, "srt", true, version)} download={`${fileBase(saved.title)}.srt`}>
+                    <Download size={14} /> SRT
+                  </a>
+                </div>
+                {videoErr === version && <p className="text-[11px] text-red-400">Couldn&apos;t load the rendered file. Re-render the clip.</p>}
+                {dirty && <p className="text-[11px] text-amber-300">Unsaved changes are not in this render.</p>}
+              </div>
+            )}
+
+            <a
+              className="btn-ghost w-full justify-center"
+              href={api.clipFile(saved.id, "meta", true, saved.updatedAt)}
+              download={`${fileBase(saved.title)} - details.txt`}
+            >
+              <FileText size={14} /> Download Shorts details (.txt)
+            </a>
+            {!detailsReady(saved) && (
+              <p className="-mt-2 text-[11px] text-amber-300">
+                Details are incomplete.{" "}
+                <button className="text-accent2 hover:underline" onClick={() => setTab("details")}>
+                  Add title, description and hashtags
+                </button>
+              </p>
+            )}
+
+            {saved.hasOutput && <PublishBox clip={saved} dirty={dirty} />}
+
+            <button
+              className="btn-danger w-full justify-center"
+              onClick={async () => {
+                if (!confirm("Delete this clip?")) return;
+                await api.deleteClip(saved.id);
+                onDeleted(saved.id);
+              }}
+            >
+              <Trash2 size={14} /> Delete clip
+            </button>
+          </>
+        )}
+
+        {error && <p className="text-sm text-red-400">{error}</p>}
+        {saved.status === "failed" && saved.error && <p className="whitespace-pre-wrap rounded bg-red-950/40 p-2 text-xs text-red-300">{saved.error}</p>}
       </div>
 
-      {error && <p className="text-sm text-red-400">{error}</p>}
-      {saved.status === "failed" && saved.error && <p className="whitespace-pre-wrap rounded bg-red-950/40 p-2 text-xs text-red-300">{saved.error}</p>}
-
-      <div className="flex gap-2">
-        <button className="btn-ghost flex-1 justify-center" disabled={!dirty || !!busy} onClick={save}>
-          {busy === "save" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
-        </button>
-        <button className="btn-primary flex-1 justify-center" disabled={rendering || !!busy} onClick={render}>
-          {busy === "render" || rendering ? <Loader2 size={14} className="animate-spin" /> : <Film size={14} />}
-          {saved.hasOutput ? "Re-render" : "Render"}
-        </button>
-      </div>
-      {rendering && <ProgressBar value={saved.progress} />}
-
-      {saved.hasOutput && !rendering && (
-        <div className="space-y-2 rounded-lg border border-line p-2">
-          <video
-            key={version}
-            src={api.clipFile(saved.id, "mp4", false, version)}
-            poster={api.clipFile(saved.id, "thumb", false, version)}
-            onError={() => setVideoErr(version)}
-            onLoadedData={() => setVideoErr(null)}
-            controls
-            className={cn("mx-auto max-h-[420px] rounded bg-black", saved.aspect === "16:9" ? "w-full" : "h-[420px]")}
-          />
-          <div className="flex gap-2">
-            <a className="btn-ghost flex-1 justify-center" href={api.clipFile(saved.id, "mp4", true, version)} download={`${fileBase(saved.title)}.mp4`}>
-              <Download size={14} /> MP4
-            </a>
-            <a className="btn-ghost flex-1 justify-center" href={api.clipFile(saved.id, "srt", true, version)} download={`${fileBase(saved.title)}.srt`}>
-              <Download size={14} /> SRT
-            </a>
-          </div>
-          {videoErr === version && <p className="text-[11px] text-red-400">Couldn&apos;t load the rendered file. Re-render the clip.</p>}
-          {dirty && <p className="text-[11px] text-amber-300">Unsaved changes are not in this render.</p>}
+      <div className="sticky bottom-0 z-10 space-y-2 border-t border-line bg-panel/95 p-3 backdrop-blur">
+        <div className="flex gap-2">
+          <button className="btn-ghost flex-1 justify-center" disabled={!dirty || !!busy} onClick={save} title="Save (Ctrl+S)">
+            {busy === "save" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
+          </button>
+          <button className="btn-primary flex-1 justify-center" disabled={rendering || !!busy} onClick={render}>
+            {busy === "render" || rendering ? <Loader2 size={14} className="animate-spin" /> : <Film size={14} />}
+            {saved.hasOutput ? "Re-render" : "Render"}
+          </button>
         </div>
-      )}
-
-      {saved.hasOutput && <PublishBox clip={saved} />}
-
-      <button
-        className="btn-danger w-full justify-center"
-        onClick={async () => {
-          if (!confirm("Delete this clip?")) return;
-          await api.deleteClip(saved.id);
-          onDeleted(saved.id);
-        }}
-      >
-        <Trash2 size={14} /> Delete clip
-      </button>
+        {rendering && tab !== "export" && <ProgressBar value={saved.progress} />}
+      </div>
     </div>
   );
 }
@@ -303,7 +401,20 @@ function stripState(c: Clip) {
     captionsEnabled: c.captionsEnabled,
     captionStyleId: c.captionStyleId,
     wordOverrides: c.wordOverrides,
+    meta: c.meta,
   };
+}
+
+type Tab = "edit" | "details" | "export";
+const TAB_KEY = "clipforge:clipTab";
+function loadTab(): Tab {
+  try {
+    const t = sessionStorage.getItem(TAB_KEY);
+    if (t === "edit" || t === "details" || t === "export") return t;
+  } catch {
+    /* storage unavailable */
+  }
+  return "edit";
 }
 
 function WordEditor({ words, overridden, onChange, onReset }: { words: Word[]; overridden: boolean; onChange: (w: Word[]) => void; onReset: () => void }) {
@@ -335,11 +446,14 @@ function WordEditor({ words, overridden, onChange, onReset }: { words: Word[]; o
   );
 }
 
-function PublishBox({ clip }: { clip: Clip }) {
+function PublishBox({ clip, dirty }: { clip: Clip; dirty: boolean }) {
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<{ configured: boolean; integrations: Integration[] } | null>(null);
+  const [data, setData] = useState<{
+    configured: boolean;
+    integrations: Integration[];
+  } | null>(null);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [content, setContent] = useState(`${clip.title}\n\n${clip.description}`.trim());
+  const [content, setContent] = useState([clip.description.trim(), hashtagLine(clip.meta)].filter(Boolean).join("\n\n"));
   const [when, setWhen] = useState("");
   const [draft, setDraft] = useState(false);
   const [pubs, setPubs] = useState<Publication[]>([]);
@@ -348,9 +462,22 @@ function PublishBox({ clip }: { clip: Clip }) {
 
   useEffect(() => {
     if (!open) return;
-    api.integrations().then(setData).catch((e) => setError(e.message));
-    api.publications(clip.id).then(setPubs).catch(() => {});
-    const iv = setInterval(() => api.publications(clip.id).then(setPubs).catch(() => {}), 5000);
+    api
+      .integrations()
+      .then(setData)
+      .catch((e) => setError(e.message));
+    api
+      .publications(clip.id)
+      .then(setPubs)
+      .catch(() => {});
+    const iv = setInterval(
+      () =>
+        api
+          .publications(clip.id)
+          .then(setPubs)
+          .catch(() => {}),
+      5000,
+    );
     return () => clearInterval(iv);
   }, [open, clip.id]);
 
@@ -368,26 +495,44 @@ function PublishBox({ clip }: { clip: Clip }) {
         <p className="text-sm text-muted">Loading channels…</p>
       ) : !data.configured ? (
         <p className="text-sm text-muted">
-          Postiz is not configured. Add the API URL and key in <a className="text-accent2 underline" href="/settings">Settings</a>.
+          Postiz is not configured. Add the API URL and key in{" "}
+          <a className="text-accent2 underline" href="/settings">
+            Settings
+          </a>
+          .
         </p>
       ) : (
         <>
           <div className="space-y-1">
-            {data.integrations.filter((i) => !i.disabled).map((i) => (
-              <label key={i.id} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={!!picked[i.id]} onChange={(e) => setPicked({ ...picked, [i.id]: e.target.checked })} />
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                {i.picture && <img src={i.picture} alt="" className="h-5 w-5 rounded-full" />}
-                {i.name} <span className="text-xs text-muted">{i.identifier}</span>
-              </label>
-            ))}
+            {data.integrations
+              .filter((i) => !i.disabled)
+              .map((i) => (
+                <label key={i.id} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={!!picked[i.id]} onChange={(e) => setPicked({ ...picked, [i.id]: e.target.checked })} />
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  {i.picture && <img src={i.picture} alt="" className="h-5 w-5 rounded-full" />}
+                  {i.name} <span className="text-xs text-muted">{i.identifier}</span>
+                </label>
+              ))}
             {data.integrations.length === 0 && <p className="text-sm text-muted">No channels connected in Postiz yet.</p>}
           </div>
-          <textarea className="input min-h-24" value={content} onChange={(e) => setContent(e.target.value)} placeholder="Post text, hashtags…" />
+          <div>
+            <label htmlFor="post-text" className="label">
+              Post text
+            </label>
+            <textarea id="post-text" className="input min-h-24" value={content} onChange={(e) => setContent(e.target.value)} placeholder="Description and hashtags" />
+            <p className="mt-1 text-[11px] text-muted">
+              YouTube gets the title “{clip.title || "untitled"}”, {clip.meta.visibility} visibility, {clip.meta.tags.length} tags
+              {clip.meta.madeForKids ? ", made for kids" : ""} from Details.
+            </p>
+            {dirty && <p className="text-[11px] text-amber-300">Save first: unsaved details aren’t sent.</p>}
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="label">Schedule (empty = now)</label>
-              <input className="input" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+              <label htmlFor="post-when" className="label">
+                Schedule (empty = now)
+              </label>
+              <input id="post-when" className="input" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
             </div>
             <label className="mt-5 flex items-center gap-2 text-sm">
               <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Save as draft
@@ -401,8 +546,18 @@ function PublishBox({ clip }: { clip: Clip }) {
               setSending(true);
               setError("");
               try {
-                const targets = data.integrations.filter((i) => picked[i.id]).map((i) => ({ integrationId: i.id, identifier: i.identifier }));
-                const p = await api.publish(clip.id, { targets, content, scheduledAt: when ? new Date(when).toISOString() : null, draft });
+                const targets = data.integrations
+                  .filter((i) => picked[i.id])
+                  .map((i) => ({
+                    integrationId: i.id,
+                    identifier: i.identifier,
+                  }));
+                const p = await api.publish(clip.id, {
+                  targets,
+                  content,
+                  scheduledAt: when ? new Date(when).toISOString() : null,
+                  draft,
+                });
                 setPubs((ps) => [p, ...ps]);
               } catch (e) {
                 setError((e as Error).message);
@@ -422,7 +577,11 @@ function PublishBox({ clip }: { clip: Clip }) {
               <StatusBadge status={p.status} />
               <span className="text-muted">{new Date(p.createdAt).toLocaleString()}</span>
               {p.scheduledAt && <span className="text-muted">→ {new Date(p.scheduledAt).toLocaleString()}</span>}
-              {p.error && <span className="truncate text-red-400" title={p.error}>{p.error}</span>}
+              {p.error && (
+                <span className="truncate text-red-400" title={p.error}>
+                  {p.error}
+                </span>
+              )}
             </div>
           ))}
         </div>

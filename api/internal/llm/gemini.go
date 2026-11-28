@@ -34,16 +34,23 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s: http %d: %s", e.Provider, e.StatusCode, e.Body)
 }
 
-// jsonFormatHint spells out the output shape in the prompt, so the reply is
-// parseable even if the API ignores or rejects the structured-output schema.
-const jsonFormatHint = `
+// outputSpec is the JSON shape a request must return: a schema for
+// structured outputs plus the same shape spelled out in the prompt, so the
+// reply is parseable even if the API ignores or rejects the schema.
+type outputSpec struct {
+	schema map[string]any
+	hint   string
+}
+
+var clipSpec = outputSpec{schema: schema, hint: `
 
 Respond with JSON only, no prose and no code fences, in exactly this shape:
-{"clips":[{"start":<seconds number>,"end":<seconds number>,"title":"<max 70 chars>","hook":"<opening line or idea>","reason":"<why it works standalone>","score":<0-100>}]}`
+{"clips":[{"start":<seconds number>,"end":<seconds number>,"title":"<max 70 chars>","hook":"<opening line or idea>","reason":"<why it works standalone>","score":<0-100>,"hashtags":["<without #>"],"tags":["<search tag>"]}]}`}
 
 // geminiCompleter calls the Gemini API generateContent endpoint with an API key.
 type geminiCompleter struct {
 	key, model, base string
+	spec             outputSpec
 	http             *http.Client
 	retryWait        time.Duration
 }
@@ -53,7 +60,7 @@ func newGemini(opt Options) *geminiCompleter {
 	if base == "" {
 		base = geminiBaseURL
 	}
-	return &geminiCompleter{key: opt.APIKey, model: opt.Model, base: strings.TrimRight(base, "/"),
+	return &geminiCompleter{key: opt.APIKey, model: opt.Model, base: strings.TrimRight(base, "/"), spec: clipSpec,
 		http: &http.Client{Timeout: 8 * time.Minute}, retryWait: geminiRetryUnit}
 }
 
@@ -107,11 +114,11 @@ func (g *geminiCompleter) call(ctx context.Context, model, system, user string, 
 		"maxOutputTokens":  32768,
 	}
 	if withSchema {
-		cfg["responseJsonSchema"] = schema
+		cfg["responseJsonSchema"] = g.spec.schema
 	}
 	body, _ := json.Marshal(map[string]any{
 		"systemInstruction": gContent{Parts: []gPart{{Text: system}}},
-		"contents":          []gContent{{Role: "user", Parts: []gPart{{Text: user + jsonFormatHint}}}},
+		"contents":          []gContent{{Role: "user", Parts: []gPart{{Text: user + g.spec.hint}}}},
 		"generationConfig":  cfg,
 	})
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent", g.base, url.PathEscape(model))

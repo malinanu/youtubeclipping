@@ -109,6 +109,7 @@ type Effective struct {
 	SuggestCount       int
 	SuggestInstruction string
 	AutoSuggest        bool
+	ShortsDefaults     store.ClipMeta
 }
 
 func Resolve(cfg *config.Config, s *store.Settings) Effective {
@@ -147,6 +148,12 @@ func Resolve(cfg *config.Config, s *store.Settings) Effective {
 		SuggestCount:       pickInt(s.SuggestCount, 8),
 		SuggestInstruction: s.SuggestInstruction,
 		AutoSuggest:        s.AutoSuggest == nil || *s.AutoSuggest,
+		ShortsDefaults: store.ClipMeta{
+			Hashtags:   append([]string(nil), s.ShortsHashtags...),
+			Tags:       append([]string(nil), s.ShortsTags...),
+			Category:   pick(s.ShortsCategory, "20"),
+			Visibility: pick(s.ShortsVisibility, "public"),
+		},
 	}
 }
 
