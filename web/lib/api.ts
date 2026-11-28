@@ -54,7 +54,31 @@ export type Clip = {
   updatedAt: string;
   /** Subject-tracking path (absolute ms, u = subject centre 0..1 of width); empty = fixed cropX. */
   cropTrack: TrackPoint[];
+  /** YouTube Shorts upload details (title/description live on the clip). */
+  meta: ClipMeta;
 };
+
+export type Visibility = "public" | "unlisted" | "private";
+export type ClipMeta = { hashtags: string[]; tags: string[]; visibility: Visibility; category: string; madeForKids: boolean };
+export type MetaDraft = { title: string; description: string; hashtags: string[]; tags: string[] };
+
+/** Common YouTube category ids. */
+export const YT_CATEGORIES: [string, string][] = [
+  ["20", "Gaming"],
+  ["24", "Entertainment"],
+  ["23", "Comedy"],
+  ["17", "Sports"],
+  ["22", "People & Blogs"],
+  ["27", "Education"],
+  ["28", "Science & Technology"],
+  ["26", "Howto & Style"],
+  ["10", "Music"],
+  ["1", "Film & Animation"],
+  ["2", "Autos & Vehicles"],
+  ["15", "Pets & Animals"],
+  ["19", "Travel & Events"],
+  ["25", "News & Politics"],
+];
 
 export type TrackPoint = { t: number; u: number };
 export type TrackBox = { x: number; y: number; w: number; h: number };
@@ -93,6 +117,10 @@ export type Settings = {
   suggestCount: number;
   suggestInstructions: string;
   autoSuggest: boolean;
+  shortsHashtags: string[];
+  shortsTags: string[];
+  shortsCategory: string;
+  shortsVisibility: Visibility;
   secrets: Record<"anthropicApiKey" | "openaiApiKey" | "groqApiKey" | "postizApiKey" | "geminiApiKey", string>;
 };
 
@@ -173,7 +201,9 @@ export const api = {
   trackSubject: (id: string, atMs: number, box: TrackBox) => request("POST", `/clips/${id}/track`, { atMs, box }),
   trackStatus: (id: string) => request<TrackState>("GET", `/clips/${id}/track`),
   clearTrack: (id: string) => request<Clip>("DELETE", `/clips/${id}/track`),
-  clipFile: (id: string, kind: "mp4" | "srt" | "thumb", download = false, v?: string) =>
+  generateMeta: (id: string, hint: { startMs: number; endMs: number; title: string }) =>
+    request<MetaDraft>("POST", `/clips/${id}/meta/generate`, hint),
+  clipFile: (id: string, kind: "mp4" | "srt" | "thumb" | "meta", download = false, v?: string) =>
     `/api/clips/${id}/file/${kind}?${download ? "download=1&" : ""}v=${encodeURIComponent(v || "")}`,
 
   suggest: (videoId: string, replace: boolean, instructions: string) =>

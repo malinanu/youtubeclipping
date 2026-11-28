@@ -228,3 +228,32 @@ func TestSuggestSkipsBusySections(t *testing.T) {
 		t.Fatalf("want transient error, got %v", err)
 	}
 }
+
+func TestGenerateMetaGemini(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		inner := `{\"title\":\"\\\"1v4 clutch in DMZ\\\"\",\"description\":\"Last squad alive.\",\"hashtags\":[\"Shorts\",\"DMZ\"],\"tags\":[\"dmz\",\"warzone\"]}`
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"`+inner+`"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer srv.Close()
+	m, err := GenerateMeta(context.Background(), Options{Provider: ProviderGemini, APIKey: "k", BaseURL: srv.URL},
+		MetaInput{VideoTitle: "THE NEW DMZ", Transcript: "we are the last squad"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "1v4 clutch in DMZ" || m.Description != "Last squad alive." || len(m.Hashtags) != 2 || len(m.Tags) != 2 {
+		t.Fatalf("%+v", m)
+	}
+	gc := body["generationConfig"].(map[string]any)
+	props := gc["responseJsonSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := props["tags"]; !ok {
+		t.Fatalf("meta schema not sent: %v", props)
+	}
+	if _, ok := props["clips"]; ok {
+		t.Fatal("clip schema sent for metadata")
+	}
+	if _, err := GenerateMeta(context.Background(), Options{Provider: ProviderGemini}, MetaInput{Transcript: "x"}); !IsPermanent(err) {
+		t.Fatalf("missing key: %v", err)
+	}
+}

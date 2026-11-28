@@ -291,18 +291,20 @@ type Clip struct {
 	HasOutput       bool         `json:"hasOutput"`
 	// CropTrack is the subject-tracking path (absolute ms); empty = fixed CropX.
 	CropTrack []media.TrackPoint `json:"cropTrack"`
+	// Meta holds the YouTube Shorts upload details.
+	Meta ClipMeta `json:"meta"`
 }
 
 const clipCols = `id, video_id, start_ms, end_ms, title, description, aspect, crop_x, captions_enabled,
 	caption_style_id, word_overrides, source, ai_score, ai_reason, status, progress, error,
-	output_path, srt_path, thumb_path, rendered_at, created_at, updated_at, crop_track`
+	output_path, srt_path, thumb_path, rendered_at, created_at, updated_at, crop_track, meta`
 
 func scanClip(r pgx.Row) (*Clip, error) {
 	var c Clip
-	var wo, ct []byte
+	var wo, ct, meta []byte
 	err := r.Scan(&c.ID, &c.VideoID, &c.StartMs, &c.EndMs, &c.Title, &c.Description, &c.Aspect, &c.CropX,
 		&c.CaptionsEnabled, &c.CaptionStyleID, &wo, &c.Source, &c.AIScore, &c.AIReason, &c.Status, &c.Progress,
-		&c.Error, &c.OutputPath, &c.SRTPath, &c.ThumbPath, &c.RenderedAt, &c.CreatedAt, &c.UpdatedAt, &ct)
+		&c.Error, &c.OutputPath, &c.SRTPath, &c.ThumbPath, &c.RenderedAt, &c.CreatedAt, &c.UpdatedAt, &ct, &meta)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -321,6 +323,21 @@ func scanClip(r pgx.Row) (*Clip, error) {
 	if c.CropTrack == nil {
 		c.CropTrack = []media.TrackPoint{}
 	}
+	if len(meta) > 0 {
+		_ = json.Unmarshal(meta, &c.Meta)
+	}
+	if c.Meta.Hashtags == nil {
+		c.Meta.Hashtags = []string{}
+	}
+	if c.Meta.Tags == nil {
+		c.Meta.Tags = []string{}
+	}
+	if c.Meta.Visibility == "" {
+		c.Meta.Visibility = "public"
+	}
+	if c.Meta.Category == "" {
+		c.Meta.Category = "20"
+	}
 	c.HasOutput = c.OutputPath != ""
 	return &c, nil
 }
@@ -335,6 +352,7 @@ type ClipInput struct {
 	CaptionsEnabled bool         `json:"captionsEnabled"`
 	CaptionStyleID  *string      `json:"captionStyleId"`
 	WordOverrides   []media.Word `json:"wordOverrides"`
+	Meta            ClipMeta     `json:"meta"`
 	Source          string       `json:"-"`
 	AIScore         float32      `json:"-"`
 	AIReason        string       `json:"-"`
@@ -345,20 +363,22 @@ func (s *Store) CreateClip(ctx context.Context, videoID string, in ClipInput) (*
 	if in.Source == "" {
 		in.Source = "manual"
 	}
+	meta, _ := json.Marshal(in.Meta)
 	return scanClip(s.DB.QueryRow(ctx, `INSERT INTO clips (video_id, start_ms, end_ms, title, description, aspect,
-		crop_x, captions_enabled, caption_style_id, word_overrides, source, ai_score, ai_reason)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING `+clipCols,
+		crop_x, captions_enabled, caption_style_id, word_overrides, source, ai_score, ai_reason, meta)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING `+clipCols,
 		videoID, in.StartMs, in.EndMs, in.Title, in.Description, in.Aspect, in.CropX, in.CaptionsEnabled,
-		in.CaptionStyleID, wo, in.Source, in.AIScore, in.AIReason))
+		in.CaptionStyleID, wo, in.Source, in.AIScore, in.AIReason, meta))
 }
 
 func (s *Store) UpdateClip(ctx context.Context, id string, in ClipInput) (*Clip, error) {
 	wo, _ := json.Marshal(nonNilWords(in.WordOverrides))
+	meta, _ := json.Marshal(in.Meta)
 	return scanClip(s.DB.QueryRow(ctx, `UPDATE clips SET start_ms=$2, end_ms=$3, title=$4, description=$5,
-		aspect=$6, crop_x=$7, captions_enabled=$8, caption_style_id=$9, word_overrides=$10, updated_at=now()
+		aspect=$6, crop_x=$7, captions_enabled=$8, caption_style_id=$9, word_overrides=$10, meta=$11, updated_at=now()
 		WHERE id=$1 RETURNING `+clipCols,
 		id, in.StartMs, in.EndMs, in.Title, in.Description, in.Aspect, in.CropX, in.CaptionsEnabled,
-		in.CaptionStyleID, wo))
+		in.CaptionStyleID, wo, meta))
 }
 
 func (s *Store) GetClip(ctx context.Context, id string) (*Clip, error) {
@@ -510,6 +530,11 @@ type Settings struct {
 	SuggestMaxSec      int    `json:"suggestMaxSec"`
 	SuggestCount       int    `json:"suggestCount"`
 	SuggestInstruction string `json:"suggestInstructions"`
+	// Shorts defaults applied to new clips.
+	ShortsHashtags   []string `json:"shortsHashtags,omitempty"`
+	ShortsTags       []string `json:"shortsTags,omitempty"`
+	ShortsCategory   string   `json:"shortsCategory,omitempty"`
+	ShortsVisibility string   `json:"shortsVisibility,omitempty"`
 	// AutoSuggest runs AI clip suggestion after transcription; nil means on.
 	AutoSuggest *bool `json:"autoSuggest,omitempty"`
 }

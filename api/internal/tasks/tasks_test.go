@@ -92,6 +92,22 @@ func TestTrackKeys(t *testing.T) {
 	}
 }
 
+func TestAIClipMeta(t *testing.T) {
+	def := store.ClipMeta{Hashtags: []string{"Shorts", "DMZ"}, Tags: []string{"dmz"}, Visibility: "unlisted", Category: "20"}
+	m := AIClipMeta(def, []string{"#dmz", "clutch"}, []string{"DMZ", "warzone"})
+	if strings.Join(m.Hashtags, ",") != "Shorts,DMZ,clutch" || strings.Join(m.Tags, ",") != "dmz,warzone" || m.Visibility != "unlisted" {
+		t.Fatalf("%+v", m)
+	}
+	var many []string
+	for i := 0; i < 30; i++ {
+		many = append(many, strings.Repeat("t", 40)+string(rune('a'+i%26))+string(rune('a'+i/26)))
+	}
+	m = AIClipMeta(def, many, many)
+	if len(m.Hashtags) > store.MaxHashtags || m.Normalize() != nil {
+		t.Fatalf("not trimmed to limits: %d hashtags, %d tags", len(m.Hashtags), len(m.Tags))
+	}
+}
+
 func TestRetryableBotCheck(t *testing.T) {
 	bot := errors.New("yt-dlp probe: exit status 1: ERROR: [youtube] W7Ut51YeQ6U: Sign in to confirm you’re not a bot.")
 	if !errors.Is(retryable(bot), asynq.SkipRetry) {

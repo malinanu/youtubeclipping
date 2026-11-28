@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { Loader2, PlayCircle, Save, Upload } from "lucide-react";
 import { Shell } from "@/components/Shell";
-import { api, type Settings, type SystemInfo } from "@/lib/api";
+import { api, YT_CATEGORIES, type Settings, type SystemInfo, type Visibility } from "@/lib/api";
+import { ChipInput } from "@/components/ChipInput";
+import { cleanHashtag } from "@/components/editor/ClipDetailsTab";
 
 type SecretKey = keyof Settings["secrets"];
 
@@ -185,6 +187,51 @@ export default function SettingsPage() {
                 onChange={(e) => set({ suggestInstructions: e.target.value })}
                 placeholder="e.g. Audience is Sri Lankan tech founders; prefer practical tips and strong opinions."
               />
+            </div>
+          </div>
+        </Section>
+
+        <Section title="YouTube Shorts defaults">
+          <div className="space-y-3">
+            <p className="text-xs text-muted">New clips start with these details. AI-written hashtags and tags are added after them.</p>
+            <ChipInput
+              label="Default hashtags"
+              prefix="#"
+              values={s.shortsHashtags || []}
+              onChange={(v) => set({ shortsHashtags: v })}
+              clean={cleanHashtag}
+              placeholder="Shorts, DMZ"
+            />
+            <ChipInput
+              label="Default tags"
+              values={s.shortsTags || []}
+              onChange={(v) => set({ shortsTags: v })}
+              clean={(t) => t.replace(/\s+/g, " ").trim()}
+              placeholder="dmz, call of duty"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="def-vis" className="label">
+                  Visibility
+                </label>
+                <select id="def-vis" className="input" value={s.shortsVisibility || "public"} onChange={(e) => set({ shortsVisibility: e.target.value as Visibility })}>
+                  <option value="public">Public</option>
+                  <option value="unlisted">Unlisted</option>
+                  <option value="private">Private</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="def-cat" className="label">
+                  Category
+                </label>
+                <select id="def-cat" className="input" value={s.shortsCategory || "20"} onChange={(e) => set({ shortsCategory: e.target.value })}>
+                  {YT_CATEGORIES.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
         </Section>

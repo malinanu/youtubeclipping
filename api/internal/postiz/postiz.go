@@ -113,9 +113,17 @@ type Target struct {
 	Settings      map[string]any `json:"settings"`
 }
 
+// VideoMeta carries per-video upload details for providers that support them.
+type VideoMeta struct {
+	Visibility  string // public | unlisted | private
+	MadeForKids bool
+	Tags        []string
+}
+
 type CreatePostInput struct {
 	Content string
 	Title   string
+	Meta    VideoMeta
 	When    *time.Time // nil = post now
 	Media   *Media
 	Targets []Target
@@ -124,13 +132,24 @@ type CreatePostInput struct {
 
 // DefaultSettings returns settings for common video providers. Callers can
 // override any key via Target.Settings.
-func DefaultSettings(identifier, title string) map[string]any {
+func DefaultSettings(identifier, title string, m VideoMeta) map[string]any {
 	s := map[string]any{"__type": identifier}
 	switch identifier {
 	case "youtube":
 		s["title"] = trunc(title, 100)
 		s["type"] = "public"
-		s["selfDeclaredMadeForKids"] = "no"
+		switch m.Visibility {
+		case "unlisted", "private":
+			s["type"] = m.Visibility
+		}
+		s["selfDeclaredMadeForKids"] = map[bool]string{true: "yes", false: "no"}[m.MadeForKids]
+		if len(m.Tags) > 0 {
+			tags := make([]map[string]string, len(m.Tags))
+			for i, t := range m.Tags {
+				tags[i] = map[string]string{"value": t, "label": t}
+			}
+			s["tags"] = tags
+		}
 	case "tiktok":
 		s["privacy_level"] = "PUBLIC_TO_EVERYONE"
 		s["duet"] = false
@@ -166,7 +185,7 @@ func (c *Client) CreatePost(ctx context.Context, in CreatePostInput) (json.RawMe
 	}
 	posts := make([]map[string]any, 0, len(in.Targets))
 	for _, t := range in.Targets {
-		settings := DefaultSettings(t.Identifier, in.Title)
+		settings := DefaultSettings(t.Identifier, in.Title, in.Meta)
 		for k, v := range t.Settings {
 			settings[k] = v
 		}

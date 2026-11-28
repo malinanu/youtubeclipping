@@ -375,6 +375,7 @@ func (h *Handlers) Suggest(ctx context.Context, t *asynq.Task) error {
 			StartMs: int64(s.StartSec * 1000), EndMs: int64(s.EndSec * 1000),
 			Title: s.Title, Description: s.Hook, Aspect: "9:16", CropX: 0.5, CaptionsEnabled: true,
 			CaptionStyleID: styleID, Source: "ai", AIScore: float32(s.Score), AIReason: s.Reason,
+			Meta: AIClipMeta(eff.ShortsDefaults, s.Hashtags, s.Tags),
 		}); err != nil {
 			return err
 		}
@@ -385,6 +386,28 @@ func (h *Handlers) Suggest(ctx context.Context, t *asynq.Task) error {
 	}
 	h.setSuggest(ctx, v.ID, done)
 	return nil
+}
+
+// AIClipMeta merges the Shorts defaults with AI-proposed hashtags and tags,
+// defaults first, and trims to YouTube's limits.
+func AIClipMeta(def store.ClipMeta, hashtags, tags []string) store.ClipMeta {
+	m := def
+	m.Hashtags = append(append([]string(nil), def.Hashtags...), hashtags...)
+	m.Tags = append(append([]string(nil), def.Tags...), tags...)
+	for {
+		err := m.Normalize()
+		if err == nil {
+			return m
+		}
+		switch {
+		case len(m.Hashtags) > store.MaxHashtags:
+			m.Hashtags = m.Hashtags[:store.MaxHashtags]
+		case len(m.Tags) > 0:
+			m.Tags = m.Tags[:len(m.Tags)-1]
+		default:
+			return def
+		}
+	}
 }
 
 // fmtClock formats seconds as h:mm:ss or m:ss.
@@ -789,6 +812,7 @@ func (h *Handlers) Publish(ctx context.Context, t *asynq.Task) error {
 	}
 	resp, err := pc.CreatePost(ctx, postiz.CreatePostInput{
 		Content: pub.Content, Title: c.Title, When: pub.ScheduledAt, Media: m, Targets: targets, Draft: p.Draft,
+		Meta: postiz.VideoMeta{Visibility: c.Meta.Visibility, MadeForKids: c.Meta.MadeForKids, Tags: c.Meta.Tags},
 	})
 	if err != nil {
 		return fail(err)

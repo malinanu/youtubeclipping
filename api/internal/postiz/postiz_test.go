@@ -78,3 +78,18 @@ func TestUploadAndCreatePost(t *testing.T) {
 		t.Fatal("expected auth error")
 	}
 }
+
+func TestYouTubeSettingsFromMeta(t *testing.T) {
+	s := DefaultSettings("youtube", "Clutch", VideoMeta{Visibility: "unlisted", MadeForKids: true, Tags: []string{"dmz", "cod"}})
+	if s["type"] != "unlisted" || s["selfDeclaredMadeForKids"] != "yes" || s["title"] != "Clutch" {
+		t.Fatalf("%v", s)
+	}
+	tags, ok := s["tags"].([]map[string]string)
+	if !ok || len(tags) != 2 || tags[0]["value"] != "dmz" || tags[0]["label"] != "dmz" {
+		t.Fatalf("tags %v", s["tags"])
+	}
+	d := DefaultSettings("youtube", "x", VideoMeta{Visibility: "weird"})
+	if d["type"] != "public" || d["selfDeclaredMadeForKids"] != "no" || d["tags"] != nil {
+		t.Fatalf("defaults %v", d)
+	}
+}

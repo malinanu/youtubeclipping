@@ -1,0 +1,5 @@
+-- +goose Up
+ALTER TABLE clips ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}';
+
+-- +goose Down
+ALTER TABLE clips DROP COLUMN IF EXISTS meta;
