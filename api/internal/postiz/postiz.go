@@ -159,6 +159,12 @@ func DefaultSettings(identifier, title string, m VideoMeta) map[string]any {
 		s["brand_content_toggle"] = false
 		s["brand_organic_toggle"] = false
 		s["content_posting_method"] = "DIRECT_POST"
+	case "facebook":
+		// Page video post; the title is used for mp4 posts.
+		s["post_type"] = "post"
+		if title != "" {
+			s["title"] = trunc(title, 100)
+		}
 	case "instagram", "instagram-standalone":
 		s["post_type"] = "post"
 	case "x":
@@ -173,11 +179,13 @@ func (c *Client) CreatePost(ctx context.Context, in CreatePostInput) (json.RawMe
 	}
 	typ := "now"
 	date := time.Now().UTC()
-	if in.Draft {
-		typ = "draft"
-	} else if in.When != nil && in.When.After(time.Now()) {
+	if in.When != nil && in.When.After(time.Now()) {
 		typ = "schedule"
 		date = in.When.UTC()
+	}
+	if in.Draft {
+		// Drafts keep their planned slot, so they sit at the right time in the Postiz calendar.
+		typ = "draft"
 	}
 	var images []Media
 	if in.Media != nil {
@@ -205,6 +213,25 @@ func (c *Client) CreatePost(ctx context.Context, in CreatePostInput) (json.RawMe
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/posts", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	return c.do(req, nil)
+}
+
+// FriendlyError explains the common Postiz connection failures.
+func FriendlyError(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "http 401"), strings.Contains(msg, "http 403"):
+		return "Postiz rejected the API key. Copy it again from Postiz → Settings → Public API."
+	case strings.Contains(msg, "http 404"):
+		return "Postiz answered 404. The API URL should end in /api/public/v1 (e.g. https://postiz.example.com/api/public/v1)."
+	case strings.Contains(msg, "http 429"):
+		return "Postiz rate limit reached (API_LIMIT posts per hour). Try again later or raise API_LIMIT."
+	case strings.Contains(msg, "no such host"), strings.Contains(msg, "connection refused"), strings.Contains(msg, "timeout"),
+		strings.Contains(msg, "deadline exceeded"):
+		return "Couldn't reach Postiz at that URL. Check the domain and that the Postiz stack is running. (" + trunc(msg, 200) + ")"
+	case strings.Contains(msg, "postiz decode"):
+		return "That URL answered, but not like the Postiz API. Use the /api/public/v1 address."
+	}
+	return trunc(msg, 300)
 }
 
 func trunc(s string, n int) string {

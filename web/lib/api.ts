@@ -121,8 +121,14 @@ export type Settings = {
   shortsTags: string[];
   shortsCategory: string;
   shortsVisibility: Visibility;
+  publishTargets: PublishTarget[];
+  publishSpacingMin: number;
   secrets: Record<"anthropicApiKey" | "openaiApiKey" | "groqApiKey" | "postizApiKey" | "geminiApiKey", string>;
 };
+
+export type PublishTarget = { integrationId: string; identifier: string; name: string };
+export type PublishState = { clipId: string; status: "waiting" | "queued" | "sent" | "failed"; scheduledAt: string | null; error: string; createdAt: string; sent: boolean };
+export type PublishResult = { clipId: string; status: "waiting" | "queued" | "failed"; scheduledAt: string | null; error?: string };
 
 export type Integration = { id: string; name: string; identifier: string; picture: string; disabled: boolean };
 
@@ -228,6 +234,10 @@ export const api = {
   deleteCookies: () => request("DELETE", "/settings/cookies"),
 
   integrations: () => request<{ configured: boolean; integrations: Integration[] }>("GET", "/postiz/integrations"),
+  postizTest: (url: string, key: string) => request<{ ok: boolean; error?: string; integrations?: Integration[] }>("POST", "/settings/postiz-test", { url, key }),
+  publishAll: (videoId: string, body: { clipIds: string[]; targets: { integrationId: string; identifier: string }[]; startAt: string | null; spacingMin: number; draft: boolean }) =>
+    request<{ results: PublishResult[] }>("POST", `/videos/${videoId}/publish-all`, body),
+  videoPublications: (videoId: string) => request<PublishState[]>("GET", `/videos/${videoId}/publications`),
   publications: (clipId: string) => request<Publication[]>("GET", `/clips/${clipId}/publications`),
   publish: (
     clipId: string,

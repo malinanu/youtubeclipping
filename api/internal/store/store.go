@@ -446,6 +446,13 @@ func nonNilWords(w []media.Word) []media.Word {
 
 // ---------- Publications ----------
 
+// PublishTarget is a saved Postiz channel.
+type PublishTarget struct {
+	IntegrationID string `json:"integrationId"`
+	Identifier    string `json:"identifier"`
+	Name          string `json:"name"`
+}
+
 type Publication struct {
 	ID             string          `json:"id"`
 	ClipID         string          `json:"clipId"`
@@ -456,24 +463,30 @@ type Publication struct {
 	PostizResponse json.RawMessage `json:"postizResponse"`
 	Error          string          `json:"error"`
 	CreatedAt      time.Time       `json:"createdAt"`
+	Draft          bool            `json:"draft"`
+	VideoID        string          `json:"videoId,omitempty"`
 }
 
 func (s *Store) CreatePublication(ctx context.Context, p *Publication) (*Publication, error) {
 	var out Publication
-	err := s.DB.QueryRow(ctx, `INSERT INTO publications (clip_id, integrations, content, scheduled_at)
-		VALUES ($1,$2,$3,$4) RETURNING id, clip_id, integrations, content, scheduled_at, status, postiz_response, error, created_at`,
-		p.ClipID, p.Integrations, p.Content, p.ScheduledAt).
+	if p.Status == "" {
+		p.Status = "queued"
+	}
+	err := s.DB.QueryRow(ctx, `INSERT INTO publications (clip_id, integrations, content, scheduled_at, status, draft)
+		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, clip_id, integrations, content, scheduled_at, status, postiz_response, error, created_at, draft`,
+		p.ClipID, p.Integrations, p.Content, p.ScheduledAt, p.Status, p.Draft).
 		Scan(&out.ID, &out.ClipID, &out.Integrations, &out.Content, &out.ScheduledAt, &out.Status,
-			&out.PostizResponse, &out.Error, &out.CreatedAt)
+			&out.PostizResponse, &out.Error, &out.CreatedAt, &out.Draft)
 	return &out, err
 }
 
 func (s *Store) GetPublication(ctx context.Context, id string) (*Publication, error) {
 	var out Publication
-	err := s.DB.QueryRow(ctx, `SELECT id, clip_id, integrations, content, scheduled_at, status, postiz_response, error, created_at
-		FROM publications WHERE id=$1`, id).
+	err := s.DB.QueryRow(ctx, `SELECT p.id, p.clip_id, p.integrations, p.content, p.scheduled_at, p.status, p.postiz_response,
+		p.error, p.created_at, p.draft, c.video_id
+		FROM publications p JOIN clips c ON c.id = p.clip_id WHERE p.id=$1`, id).
 		Scan(&out.ID, &out.ClipID, &out.Integrations, &out.Content, &out.ScheduledAt, &out.Status,
-			&out.PostizResponse, &out.Error, &out.CreatedAt)
+			&out.PostizResponse, &out.Error, &out.CreatedAt, &out.Draft, &out.VideoID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -481,7 +494,7 @@ func (s *Store) GetPublication(ctx context.Context, id string) (*Publication, er
 }
 
 func (s *Store) ListPublications(ctx context.Context, clipID string) ([]*Publication, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, clip_id, integrations, content, scheduled_at, status, postiz_response, error, created_at
+	rows, err := s.DB.Query(ctx, `SELECT id, clip_id, integrations, content, scheduled_at, status, postiz_response, error, created_at, draft
 		FROM publications WHERE clip_id=$1 ORDER BY created_at DESC`, clipID)
 	if err != nil {
 		return nil, err
@@ -491,7 +504,7 @@ func (s *Store) ListPublications(ctx context.Context, clipID string) ([]*Publica
 	for rows.Next() {
 		var p Publication
 		if err := rows.Scan(&p.ID, &p.ClipID, &p.Integrations, &p.Content, &p.ScheduledAt, &p.Status,
-			&p.PostizResponse, &p.Error, &p.CreatedAt); err != nil {
+			&p.PostizResponse, &p.Error, &p.CreatedAt, &p.Draft); err != nil {
 			return nil, err
 		}
 		out = append(out, &p)
@@ -506,6 +519,71 @@ func (s *Store) SetPublicationResult(ctx context.Context, id, status string, res
 	_, err := s.DB.Exec(ctx, `UPDATE publications SET status=$2, postiz_response=$3, error=$4 WHERE id=$1`,
 		id, status, resp, errMsg)
 	return err
+}
+
+// WaitingPublications returns publications of a clip that wait for its render
+// (status "waiting"), oldest first.
+func (s *Store) WaitingPublications(ctx context.Context, clipID string) ([]*Publication, error) {
+	rows, err := s.DB.Query(ctx, `SELECT id FROM publications WHERE clip_id=$1 AND status='waiting' ORDER BY created_at`, clipID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	out := make([]*Publication, 0, len(ids))
+	for _, id := range ids {
+		p, err := s.GetPublication(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SetPublicationStatus changes only the status (and error) of a publication.
+func (s *Store) SetPublicationStatus(ctx context.Context, id, status, errMsg string) error {
+	_, err := s.DB.Exec(ctx, `UPDATE publications SET status=$2, error=$3 WHERE id=$1`, id, status, errMsg)
+	return err
+}
+
+// PublishState is the latest publication of one clip.
+type PublishState struct {
+	ClipID      string     `json:"clipId"`
+	Status      string     `json:"status"` // waiting|queued|sent|failed
+	ScheduledAt *time.Time `json:"scheduledAt"`
+	Error       string     `json:"error"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	Sent        bool       `json:"sent"` // any publication of this clip was sent
+}
+
+// VideoPublishStates returns, per clip of a video, its latest publication.
+func (s *Store) VideoPublishStates(ctx context.Context, videoID string) ([]PublishState, error) {
+	rows, err := s.DB.Query(ctx, `SELECT DISTINCT ON (p.clip_id) p.clip_id, p.status, p.scheduled_at, p.error, p.created_at,
+		EXISTS (SELECT 1 FROM publications q WHERE q.clip_id = p.clip_id AND q.status = 'sent')
+		FROM publications p JOIN clips c ON c.id = p.clip_id
+		WHERE c.video_id = $1 ORDER BY p.clip_id, p.created_at DESC`, videoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PublishState{}
+	for rows.Next() {
+		var st PublishState
+		if err := rows.Scan(&st.ClipID, &st.Status, &st.ScheduledAt, &st.Error, &st.CreatedAt, &st.Sent); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
 }
 
 // ---------- Settings ----------
@@ -526,10 +604,13 @@ type Settings struct {
 	GroqAPIKey         string `json:"groqApiKey,omitempty"`
 	PostizURL          string `json:"postizUrl"`
 	PostizAPIKey       string `json:"postizApiKey,omitempty"`
-	SuggestMinSec      int    `json:"suggestMinSec"`
-	SuggestMaxSec      int    `json:"suggestMaxSec"`
-	SuggestCount       int    `json:"suggestCount"`
-	SuggestInstruction string `json:"suggestInstructions"`
+	// Default Postiz channels and spacing for "Publish all".
+	PublishTargets     []PublishTarget `json:"publishTargets,omitempty"`
+	PublishSpacingMin  int             `json:"publishSpacingMin,omitempty"`
+	SuggestMinSec      int             `json:"suggestMinSec"`
+	SuggestMaxSec      int             `json:"suggestMaxSec"`
+	SuggestCount       int             `json:"suggestCount"`
+	SuggestInstruction string          `json:"suggestInstructions"`
 	// Shorts defaults applied to new clips.
 	ShortsHashtags   []string `json:"shortsHashtags,omitempty"`
 	ShortsTags       []string `json:"shortsTags,omitempty"`
