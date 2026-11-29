@@ -15,10 +15,12 @@ Allow about an hour for the first setup, mostly the Google and Meta developer co
 
 Pick a subdomain, e.g. `postiz.example.com`, and point an **A record** at the server's public IP, the same as for ClipForge.
 
-## 2. Deploy the Postiz stack in Portainer
+## 2. Turn Postiz on in the ClipForge stack
 
-1. Go to **Stacks → Add stack → Repository**. Use this repository and branch `main`, with compose path **`deploy/postiz-stack.yml`**.
-2. Add these **environment variables**:
+Postiz is part of the ClipForge stack (`deploy/portainer-stack.yml`). It starts with the rest of ClipForge once these variables are set.
+
+1. In Portainer, open **Stacks → your ClipForge stack (e.g. `clipping`) → Editor**, and scroll to **Environment variables**.
+2. Add these:
 
    | Variable | Value |
    |---|---|
@@ -28,10 +30,21 @@ Pick a subdomain, e.g. `postiz.example.com`, and point an **A record** at the se
    | `POSTIZ_DISABLE_SIGNUP` | `false` for now (step 4 switches it to `true`) |
    | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | from step 5. Leave empty for the first deploy and update the stack later. |
    | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | from step 6. Same as above. |
+   | `POSTIZ_TAG` | optional, recommended: a fixed Postiz version (e.g. `v2.x.y` from the [releases page](https://github.com/gitroomhq/postiz-app/releases)), so ClipForge updates never upgrade Postiz by surprise. The default is `latest`. |
+   | `POSTIZ_PORT` | optional, default `4007`. Use a free port. |
 
-3. Click **Deploy the stack**. The first start takes 2–3 minutes while Temporal sets up its database. Postiz then listens on `127.0.0.1:4007`. Change it with `POSTIZ_PORT` if 4007 is taken.
+3. Click **Update the stack** with **Re-pull image** on. Six new containers appear next to the ClipForge ones:
+   - `postiz`
+   - `postiz-postgres` and `postiz-redis`
+   - `temporal`, `temporal-postgresql` and `temporal-elasticsearch`
 
-The stack runs Postiz plus its own Postgres, Redis and Temporal (Temporal is what Postiz uses for scheduled posts). It uses about 1.5 GB of RAM in total, mostly Elasticsearch and Temporal. Nothing except `127.0.0.1:4007` is published on the host.
+   The first start takes 2–3 minutes while Temporal sets up its database. Postiz then listens on `127.0.0.1:4007`.
+
+Postiz keeps its own Postgres and Redis, separate from ClipForge's, plus Temporal (what Postiz uses for scheduled posts). Together they use about 1.5 GB of RAM, mostly Elasticsearch and Temporal. Nothing except `127.0.0.1:4007` is published on the host.
+
+ClipForge talks to Postiz **inside the stack** at `http://postiz:5000/api/public/v1`, so uploads don't go through nginx. Postiz still needs its own public domain (step 3), because the YouTube and Facebook logins redirect back to it and you use its web UI there.
+
+Updating the stack only recreates containers whose image changed. Re-pulling for a new ClipForge version doesn't restart Postiz unless a new Postiz image was also published under your `POSTIZ_TAG`.
 
 ## 3. CloudPanel site (HTTPS)
 
@@ -93,7 +106,7 @@ Clips are posted to the Page as **video posts**. Postiz's Facebook integration d
 
 1. In Postiz, open **Settings → Public API** and copy the API key.
 2. In ClipForge, open **Settings → Postiz**:
-   - **API URL:** `https://postiz.example.com/api/public/v1` (the `/api` part is required for self-hosted Postiz).
+   - **API URL:** leave the default `http://postiz:5000/api/public/v1` (the Postiz in this stack). For a Postiz elsewhere, use `https://its-domain/api/public/v1`. The `/api` part is required for self-hosted Postiz.
    - **API key:** the key you copied.
    - Click **Test connection**. It should list your YouTube channel and Facebook Page.
 3. Under **Default channels**, tick the YouTube channel and the Facebook Page.
@@ -120,5 +133,5 @@ Each clip card then shows *Rendering → Queued → Scheduled/Posted*, or *Faile
 - **YouTube upload fails with a quota error:** you've hit the ~6 uploads per day limit. Schedule the rest for tomorrow, or request more quota.
 - **Facebook posts aren't visible to others:** the Meta app is still in Development mode (see step 6).
 - **Upload to Postiz fails with 413:** raise `client_max_body_size` in the Postiz vhost (step 3).
-- **Temporal keeps restarting on first deploy:** give it 2–3 minutes. If it still fails with a dynamic-config error, remove the `DYNAMIC_CONFIG_FILE_PATH` line from `deploy/postiz-stack.yml` in your fork and redeploy.
+- **Temporal keeps restarting on first deploy:** give it 2–3 minutes. If it still fails with a dynamic-config error, remove the `DYNAMIC_CONFIG_FILE_PATH` line from the `temporal` service in `deploy/portainer-stack.yml` in your fork and redeploy.
 - **Upgrading Postiz:** set `POSTIZ_TAG` to a version and update the stack. Read the [Postiz migration notes](https://docs.postiz.com/installation/migration) before jumping major versions.
