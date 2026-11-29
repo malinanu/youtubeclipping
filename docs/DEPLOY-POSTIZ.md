@@ -17,7 +17,34 @@ Pick a subdomain, e.g. `postiz.example.com`, and point an **A record** at the se
 
 ## 2. Turn Postiz on in the ClipForge stack
 
-Postiz is part of the ClipForge stack (`deploy/portainer-stack.yml`). It starts with the rest of ClipForge once these variables are set.
+Postiz is part of the ClipForge stack (`deploy/portainer-stack.yml`) and adds only **two containers**:
+
+- `postiz`
+- `temporal`, the scheduler Postiz needs for timed posts.
+
+Nothing is duplicated:
+
+- **Postgres:** your existing server. Postiz uses its own `postiz` **schema** inside ClipForge's database. It must not share ClipForge's tables, because Postiz's startup (`prisma db push`) reshapes whatever schema it is given. Temporal uses two databases of its own on the same server.
+- **Redis:** the stack's `redis` container. Postiz uses DB 1 and ClipForge's job queue uses DB 0.
+
+### 2a. One-time SQL on your Postgres
+
+Temporal creates its databases on first start, so it needs a login that is allowed to create databases. ClipForge's own user isn't (by design). Run this once as a superuser, e.g. `sudo -u postgres psql`:
+
+```sql
+CREATE ROLE temporal LOGIN CREATEDB PASSWORD 'choose-a-password';
+```
+
+Use **letters and digits only** for every database password in this guide. Characters like `/ + @ : # ?` break connection URLs.
+
+**Allow connections from the stack.** Postgres must accept the `temporal` role from the Docker network, the same way it already accepts ClipForge.
+- If your `pg_hba.conf` lists databases by name (e.g. `host clipforge clipforge 172.16.0.0/12 scram-sha-256`), add a line for Temporal and reload Postgres:
+  ```
+  host temporal,temporal_visibility,postgres temporal 172.16.0.0/12 scram-sha-256
+  ```
+- If it uses `all`, there's nothing to do.
+
+### 2b. Stack variables
 
 1. In Portainer, open **Stacks → your ClipForge stack (e.g. `clipping`) → Editor**, and scroll to **Environment variables**.
 2. Add these:
@@ -26,25 +53,34 @@ Postiz is part of the ClipForge stack (`deploy/portainer-stack.yml`). It starts 
    |---|---|
    | `POSTIZ_DOMAIN` | `postiz.example.com`, with no `https://` |
    | `POSTIZ_JWT_SECRET` | output of `openssl rand -hex 32` |
-   | `POSTIZ_DB_PASSWORD` | another random string |
+   | `POSTIZ_DATABASE_URL` | your `DATABASE_URL` with `schema=postiz` added. Use `&schema=postiz` if the URL already has `?…`, otherwise `?schema=postiz`. Example: `postgres://clipforge:pw@172.17.0.1:5432/clipforge?sslmode=disable&schema=postiz` |
+   | `TEMPORAL_DB_PASSWORD` | the password from step 2a |
+   | `TEMPORAL_DB_HOST` | optional, default `172.17.0.1`, the same host as in your `DATABASE_URL` |
+   | `TEMPORAL_DB_PORT`, `TEMPORAL_DB_USER` | optional, defaults `5432` and `temporal` |
    | `POSTIZ_DISABLE_SIGNUP` | `false` for now (step 4 switches it to `true`) |
    | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | from step 5. Leave empty for the first deploy and update the stack later. |
    | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | from step 6. Same as above. |
    | `POSTIZ_TAG` | optional, recommended: a fixed Postiz version (e.g. `v2.x.y` from the [releases page](https://github.com/gitroomhq/postiz-app/releases)), so ClipForge updates never upgrade Postiz by surprise. The default is `latest`. |
    | `POSTIZ_PORT` | optional, default `4007`. Use a free port. |
 
-3. Click **Update the stack** with **Re-pull image** on. Six new containers appear next to the ClipForge ones:
-   - `postiz`
-   - `postiz-postgres` and `postiz-redis`
-   - `temporal`, `temporal-postgresql` and `temporal-elasticsearch`
-
-   The first start takes 2–3 minutes while Temporal sets up its database. Postiz then listens on `127.0.0.1:4007`.
-
-Postiz keeps its own Postgres and Redis, separate from ClipForge's, plus Temporal (what Postiz uses for scheduled posts). Together they use about 1.5 GB of RAM, mostly Elasticsearch and Temporal. Nothing except `127.0.0.1:4007` is published on the host.
+3. Click **Update the stack** with **Re-pull image** on, and **Prune services** on (removes containers of an older Postiz setup). `postiz` and `temporal` appear next to the ClipForge containers.
+   - The first start takes 2–3 minutes. Temporal creates the `temporal` and `temporal_visibility` databases and their tables, and Postiz creates its tables in the `postiz` schema.
+   - Postiz then listens on `127.0.0.1:4007`.
+   - Together the two containers use about 600–800 MB of RAM.
 
 ClipForge talks to Postiz **inside the stack** at `http://postiz:5000/api/public/v1`, so uploads don't go through nginx. Postiz still needs its own public domain (step 3), because the YouTube and Facebook logins redirect back to it and you use its web UI there.
 
 Updating the stack only recreates containers whose image changed. Re-pulling for a new ClipForge version doesn't restart Postiz unless a new Postiz image was also published under your `POSTIZ_TAG`.
+
+**Upgrading from the earlier setup** (with `postiz-postgres`, `postiz-redis`, `temporal-postgresql` and `temporal-elasticsearch`): after the update, remove the leftovers. They hold no data you need yet.
+
+```bash
+docker rm -f $(docker ps -aq --filter name=postiz-postgres --filter name=postiz-redis --filter name=temporal-postgresql --filter name=temporal-elasticsearch) 2>/dev/null
+```
+```bash
+docker volume ls --format '{{.Name}}' | grep -E 'postiz-postgres|postiz-redis|temporal-postgres|temporal-elasticsearch'
+```
+Then `docker volume rm` each name that command lists.
 
 ## 3. CloudPanel site (HTTPS)
 
@@ -133,5 +169,9 @@ Each clip card then shows *Rendering → Queued → Scheduled/Posted*, or *Faile
 - **YouTube upload fails with a quota error:** you've hit the ~6 uploads per day limit. Schedule the rest for tomorrow, or request more quota.
 - **Facebook posts aren't visible to others:** the Meta app is still in Development mode (see step 6).
 - **Upload to Postiz fails with 413:** raise `client_max_body_size` in the Postiz vhost (step 3).
-- **Temporal keeps restarting on first deploy:** give it 2–3 minutes. If it still fails with a dynamic-config error, remove the `DYNAMIC_CONFIG_FILE_PATH` line from the `temporal` service in `deploy/portainer-stack.yml` in your fork and redeploy.
+- **Temporal keeps restarting on first deploy:** check its log.
+  - `password authentication failed` or `no pg_hba.conf entry`: fix the role, password or `pg_hba.conf` (step 2a).
+  - `permission denied to create database`: the role lacks `CREATEDB`.
+  - A dynamic-config error: remove the `DYNAMIC_CONFIG_FILE_PATH` line from the `temporal` service in `deploy/portainer-stack.yml` in your fork.
+- **Postiz log shows `P1013 … invalid port number`:** the password in `POSTIZ_DATABASE_URL` contains a special character. Use a letters-and-digits password, or URL-encode it (`/` → `%2F`, `@` → `%40`, `+` → `%2B`).
 - **Upgrading Postiz:** set `POSTIZ_TAG` to a version and update the stack. Read the [Postiz migration notes](https://docs.postiz.com/installation/migration) before jumping major versions.
