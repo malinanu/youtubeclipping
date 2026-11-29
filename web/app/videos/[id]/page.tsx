@@ -1,14 +1,15 @@
 "use client";
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, Plus, RotateCcw, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, Plus, RotateCcw, Send, Sparkles } from "lucide-react";
+import { PublishAllDialog } from "@/components/PublishAllDialog";
 import { Shell, ProgressBar, StatusBadge } from "@/components/Shell";
 import { Player, type PlayerHandle } from "@/components/editor/Player";
 import { Timeline, Trimmer } from "@/components/editor/Timeline";
 import { TranscriptPanel } from "@/components/editor/TranscriptPanel";
 import { ClipPanel, isDirty, mergeOverrides } from "@/components/editor/ClipPanel";
 import { detailsReady } from "@/components/editor/ClipDetailsTab";
-import { api, type CaptionStyle, type Clip, type TrackState, type Transcript, type Video } from "@/lib/api";
+import { api, type CaptionStyle, type Clip, type PublishState, type TrackState, type Transcript, type Video } from "@/lib/api";
 import { usePoll, useServerEvents } from "@/lib/events";
 import { cn, fmtTime, needsCookies } from "@/lib/util";
 
@@ -29,6 +30,16 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
   const [error, setError] = useState("");
   const [tracks, setTracks] = useState<Record<string, TrackState>>({});
   const [picking, setPicking] = useState<string | null>(null);
+  const [pubStates, setPubStates] = useState<Record<string, PublishState>>({});
+  const [publishOpen, setPublishOpen] = useState(false);
+  const loadPubs = useCallback(
+    () =>
+      api
+        .videoPublications(id)
+        .then((list) => setPubStates(Object.fromEntries(list.map((p) => [p.clipId, p]))))
+        .catch(() => {}),
+    [id],
+  );
   const player = useRef<PlayerHandle>(null);
 
   // Take a fresh server copy of a clip's tracking path without touching unsaved edits.
@@ -56,7 +67,8 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
       .then(setSuggest)
       .catch(() => {});
     loadClips();
-  }, [id, loadClips]);
+    loadPubs();
+  }, [id, loadClips, loadPubs]);
 
   const live = useServerEvents((e) => {
     if (e.videoId !== id && e.id !== id) return;
@@ -72,7 +84,12 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
       if (e.stage === "proxy" && e.progress === 0) api.video(id).then(setVideo);
     } else if (e.kind === "clip") {
       setClips((cs) => cs.map((c) => (c.id === e.id ? { ...c, status: e.status as Clip["status"], progress: e.progress, error: e.error ?? "" } : c)));
-      if (e.status === "done" || e.status === "failed") api.clip(e.id).then((c) => setClips((cs) => cs.map((x) => (x.id === c.id ? c : x))));
+      if (e.status === "done" || e.status === "failed") {
+        api.clip(e.id).then((c) => setClips((cs) => cs.map((x) => (x.id === c.id ? c : x))));
+        loadPubs();
+      }
+    } else if (e.kind === "publication") {
+      loadPubs();
     } else if (e.kind === "track") {
       setTracks((ts) => ({ ...ts, [e.id]: { status: e.status as TrackState["status"], progress: e.progress, error: e.error } }));
       if (e.status === "done") api.clip(e.id).then(applyTrack);
@@ -92,7 +109,11 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
   const trackBusyIds = Object.entries(tracks)
     .filter(([, st]) => st.status === "queued" || st.status === "running")
     .map(([cid]) => cid);
-  usePoll(videoBusy || clipsBusy || suggestBusy || trackBusyIds.length > 0, live ? 15_000 : 3_000, async () => {
+  const pubsBusy = Object.values(pubStates).some(
+    (p) => p.status === "waiting" || (p.status === "queued" && (!p.scheduledAt || new Date(p.scheduledAt).getTime() < Date.now() + 60_000)),
+  );
+  usePoll(videoBusy || clipsBusy || suggestBusy || trackBusyIds.length > 0 || pubsBusy, live ? 15_000 : 3_000, async () => {
+    if (pubsBusy) loadPubs();
     for (const cid of trackBusyIds) {
       const st = await api.trackStatus(cid).catch(() => null);
       if (!st) continue;
@@ -250,6 +271,11 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
             )}
           </div>
         </div>
+        {clips.length > 0 && (
+          <button className="btn-ghost" onClick={() => setPublishOpen(true)} title="Post clips to YouTube, Facebook and other Postiz channels">
+            <Send size={14} /> Publish all
+          </button>
+        )}
         {video.status === "ready" && (
           <div className="flex flex-col items-end gap-1">
             <button
@@ -581,6 +607,7 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                           >
                             Details {ready ? "ready" : "missing"}
                           </span>
+                          <PublishPill st={pubStates[c.id]} />
                         </div>
                         {(c.status === "rendering" || c.status === "queued") && <ProgressBar value={c.progress} className="mt-2" />}
                       </button>
@@ -592,6 +619,40 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
           )}
         </div>
       </div>
+      <PublishAllDialog
+        open={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        videoId={id}
+        clips={clips}
+        states={pubStates}
+        onPublished={() => {
+          loadPubs();
+          loadClips();
+        }}
+      />
     </Shell>
+  );
+}
+
+/** Where a clip stands with Postiz. */
+function PublishPill({ st }: { st?: PublishState }) {
+  if (!st) return null;
+  const at = st.scheduledAt ? new Date(st.scheduledAt) : null;
+  const future = at && at.getTime() > Date.now();
+  const when = at?.toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  const [label, tone] =
+    st.status === "failed"
+      ? ["Post failed", "bg-red-500/15 text-red-300"]
+      : st.status === "waiting"
+        ? ["Rendering, then posting", "bg-amber-500/15 text-amber-300"]
+        : st.status === "queued"
+          ? [future ? `Scheduled ${when}` : "Posting…", "bg-sky-500/15 text-sky-300"]
+          : future
+            ? [`Scheduled ${when}`, "bg-sky-500/15 text-sky-300"]
+            : ["Posted", "bg-emerald-500/15 text-emerald-300"];
+  return (
+    <span className={cn("rounded-full px-2 py-0.5", tone)} title={st.error || undefined}>
+      {label}
+    </span>
   );
 }

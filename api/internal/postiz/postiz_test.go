@@ -3,11 +3,13 @@ package postiz
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -91,5 +93,40 @@ func TestYouTubeSettingsFromMeta(t *testing.T) {
 	d := DefaultSettings("youtube", "x", VideoMeta{Visibility: "weird"})
 	if d["type"] != "public" || d["selfDeclaredMadeForKids"] != "no" || d["tags"] != nil {
 		t.Fatalf("defaults %v", d)
+	}
+}
+
+func TestFacebookSettingsAndFriendlyErrors(t *testing.T) {
+	s := DefaultSettings("facebook", "Clutch", VideoMeta{})
+	if s["__type"] != "facebook" || s["post_type"] != "post" || s["title"] != "Clutch" {
+		t.Fatalf("%v", s)
+	}
+	for in, want := range map[string]string{
+		"postiz GET /integrations: http 401: no":  "API key",
+		"postiz GET /integrations: http 404: x":   "/api/public/v1",
+		"dial tcp: lookup postiz.x: no such host": "Couldn't reach",
+		"postiz decode: invalid character '<'":    "not like the Postiz API",
+	} {
+		if got := FriendlyError(errors.New(in)); !strings.Contains(got, want) {
+			t.Fatalf("%q -> %q", in, got)
+		}
+	}
+}
+
+func TestDraftKeepsScheduledDate(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer srv.Close()
+	when := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
+	_, err := New(srv.URL, "k").CreatePost(context.Background(), CreatePostInput{Content: "x", Title: "t", When: &when, Draft: true,
+		Targets: []Target{{IntegrationID: "yt", Identifier: "youtube"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["type"] != "draft" || body["date"] != "2030-01-02T09:00:00.000Z" {
+		t.Fatalf("type=%v date=%v", body["type"], body["date"])
 	}
 }

@@ -18,7 +18,7 @@ It runs on an Oracle Cloud Ampere (arm64) VM, deployed in one of two ways:
 | **Shorts details** | Each clip has a **Details** tab: title (100-char counter), description, hashtag and tag chips, visibility, category and made-for-kids. **Write with AI** drafts them from what is said in the clip; **Settings → YouTube Shorts defaults** pre-fills new clips. Copy buttons, a `.txt` download and Postiz publishing (YouTube title, visibility, tags) all use the same details. |
 | **Follow a subject** | For 9:16 and 1:1 clips, **Track subject** lets you drag a box around a character or object. The worker tracks it through the clip (OpenCV CSRT on the editor preview), smooths the path into a calm camera move, and both the preview frame and the render pan to keep it centred. **Clear tracking** returns to the fixed framing slider. |
 | **Render** | yt-dlp resolves direct stream URLs and ffmpeg seeks precisely, encoding **only that range** at up to 1080p. The cover crop and libass ASS captions (highlight / pop / karaoke) are applied, plus loudness normalisation, H.264/AAC and faststart. If streaming fails, the fallback is `yt-dlp --download-sections`. |
-| **Publish** | Upload to Postiz, then create a post (now, scheduled, or draft) on the selected channels. |
+| **Publish** | Through a self-hosted Postiz (`deploy/postiz-stack.yml`, guide in [docs/DEPLOY-POSTIZ.md](docs/DEPLOY-POSTIZ.md)). **Publish all** sends every selected clip to your default channels (e.g. YouTube + Facebook Page) now or spaced on a schedule; unrendered clips are rendered first, then posted automatically. Single clips can still be published from their Export tab. |
 
 ## Stack
 

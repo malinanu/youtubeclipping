@@ -1,0 +1,124 @@
+# Postiz on the same server: post clips to YouTube and Facebook
+
+ClipForge publishes through [Postiz](https://docs.postiz.com), an open-source social scheduler. Postiz holds the YouTube and Facebook logins and does the actual uploads. ClipForge sends it the rendered MP4 plus the Shorts details through the Postiz Public API.
+
+Once this is set up, the flow is:
+
+1. ClipForge creates clips (AI suggestions or manual).
+2. **Publish all** on the video page sends every selected clip to your YouTube channel and Facebook Page. You can post them now or spread them out (e.g. one every 3 hours). Clips that aren't rendered yet are rendered first, then posted automatically.
+
+Allow about an hour for the first setup, mostly the Google and Meta developer consoles.
+
+---
+
+## 1. Domain and DNS
+
+Pick a subdomain, e.g. `postiz.example.com`, and point an **A record** at the server's public IP, the same as for ClipForge.
+
+## 2. Deploy the Postiz stack in Portainer
+
+1. Go to **Stacks → Add stack → Repository**. Use this repository and branch `main`, with compose path **`deploy/postiz-stack.yml`**.
+2. Add these **environment variables**:
+
+   | Variable | Value |
+   |---|---|
+   | `POSTIZ_DOMAIN` | `postiz.example.com`, with no `https://` |
+   | `POSTIZ_JWT_SECRET` | output of `openssl rand -hex 32` |
+   | `POSTIZ_DB_PASSWORD` | another random string |
+   | `POSTIZ_DISABLE_SIGNUP` | `false` for now (step 4 switches it to `true`) |
+   | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | from step 5. Leave empty for the first deploy and update the stack later. |
+   | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | from step 6. Same as above. |
+
+3. Click **Deploy the stack**. The first start takes 2–3 minutes while Temporal sets up its database. Postiz then listens on `127.0.0.1:4007`. Change it with `POSTIZ_PORT` if 4007 is taken.
+
+The stack runs Postiz plus its own Postgres, Redis and Temporal (Temporal is what Postiz uses for scheduled posts). It uses about 1.5 GB of RAM in total, mostly Elasticsearch and Temporal. Nothing except `127.0.0.1:4007` is published on the host.
+
+## 3. CloudPanel site (HTTPS)
+
+1. In CloudPanel, go to **Sites → Add Site → Create a Reverse Proxy**. Use domain `postiz.example.com` and reverse proxy URL `http://127.0.0.1:4007`.
+2. Under **SSL/TLS**, issue a Let's Encrypt certificate.
+3. Open **Vhost**. Inside the `server { listen 443 … }` block, raise the upload limit (rendered clips are uploaded to Postiz in one request) and give long uploads time to finish:
+
+   ```nginx
+   client_max_body_size 1g;
+   proxy_read_timeout 600s;
+   proxy_send_timeout 600s;
+   ```
+
+4. Open `https://postiz.example.com`. The Postiz sign-up page should appear.
+
+## 4. Create your Postiz account, then close sign-ups
+
+1. Sign up with your email. This first account owns the workspace.
+2. In Portainer, set `POSTIZ_DISABLE_SIGNUP` to `true` and **Update the stack**, so nobody else can register on your server.
+
+## 5. YouTube: Google Cloud OAuth app
+
+Postiz needs your own Google OAuth client to upload to YouTube.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project (e.g. "Postiz").
+2. Go to **APIs & Services → Library** and enable **YouTube Data API v3**. Also enable **YouTube Analytics API** and **YouTube Reporting API**, which Postiz uses for stats.
+3. Go to **OAuth consent screen**:
+   - Choose **External**.
+   - Set the app name and your email.
+   - Under **Test users**, add the Google account that owns your YouTube channel.
+   - You can keep the app in **Testing**. Only test users can connect, and that's fine for your own channel.
+4. Go to **Credentials → Create credentials → OAuth client ID → Web application**:
+   - **Authorized redirect URI:** `https://postiz.example.com/integrations/social/youtube`
+   - Copy the **Client ID** and **Client secret** into the stack's `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, then **Update the stack**.
+5. In Postiz, go to **Add channel → YouTube**, sign in with that Google account, and pick your channel.
+   - For a **Brand account** channel, follow the extra steps in the [Postiz YouTube docs](https://docs.postiz.com/providers/youtube).
+
+**Quota:** a Google project gets 10,000 API units per day by default, and one upload costs about 1,600. That's **about 6 uploads per day**. Use spacing (step 8) to stay under it, or request more quota from Google in **APIs & Services → YouTube Data API v3 → Quotas**.
+
+**Shorts:** YouTube decides on its own what counts as a Short. A vertical video of 3 minutes or less becomes a Short. ClipForge's 9:16 clips qualify, and the `#Shorts` hashtag in Details helps.
+
+## 6. Facebook Page: Meta app
+
+1. At [developers.facebook.com](https://developers.facebook.com/), go to **My Apps → Create app**. Choose use case **Other**, then type **Business**.
+2. Add the **Facebook Login for Business** product:
+   - **Valid OAuth Redirect URI:** `https://postiz.example.com/integrations/social/facebook`
+3. Under **App settings → Basic**, copy the **App ID** and **App secret** into `FACEBOOK_APP_ID` and `FACEBOOK_APP_SECRET`, then **Update the stack**.
+4. In Postiz, go to **Add channel → Facebook Page** and pick your Page.
+
+**Development vs Live:** in Development mode, posts made through the app are only visible to the app's admins, developers and testers. To make posts public:
+- Switch the app to **Live**. That needs a privacy policy URL, and for public use Meta business verification.
+- Request the permissions `pages_show_list`, `pages_manage_posts`, `pages_read_engagement` and `business_management`.
+
+If only you use the app on your own Page, the [Postiz Facebook docs](https://docs.postiz.com/providers/facebook) explain which steps you can skip.
+
+Clips are posted to the Page as **video posts**. Postiz's Facebook integration doesn't create Reels.
+
+## 7. Connect ClipForge to Postiz
+
+1. In Postiz, open **Settings → Public API** and copy the API key.
+2. In ClipForge, open **Settings → Postiz**:
+   - **API URL:** `https://postiz.example.com/api/public/v1` (the `/api` part is required for self-hosted Postiz).
+   - **API key:** the key you copied.
+   - Click **Test connection**. It should list your YouTube channel and Facebook Page.
+3. Under **Default channels**, tick the YouTube channel and the Facebook Page.
+4. Set **Time between posts**, e.g. 180 minutes. Click **Save settings**.
+
+## 8. Publish
+
+On a video page:
+
+1. Fill in the clips' **Details** (title, description, hashtags). **Write with AI** does this in one click.
+2. Click **Publish all** in the header.
+   - Tick the clips you want. Clips already posted are unticked.
+   - Choose **Post now** or **Schedule**, with a first post time and spacing.
+   - Optionally choose **Save as drafts in Postiz** to review there before anything goes out.
+   - Click **Publish**.
+
+Each clip card then shows *Rendering → Queued → Scheduled/Posted*, or *Failed* with the reason. In Postiz, the posts appear in the calendar.
+
+## Troubleshooting
+
+- **Test connection says the key was rejected:** copy the key again from Postiz → Settings → Public API.
+- **404 from Postiz:** the URL must end in `/api/public/v1`.
+- **"rate limit reached":** Postiz allows `POSTIZ_API_LIMIT` (default 90) posts per hour through the API. Raise it in the stack.
+- **YouTube upload fails with a quota error:** you've hit the ~6 uploads per day limit. Schedule the rest for tomorrow, or request more quota.
+- **Facebook posts aren't visible to others:** the Meta app is still in Development mode (see step 6).
+- **Upload to Postiz fails with 413:** raise `client_max_body_size` in the Postiz vhost (step 3).
+- **Temporal keeps restarting on first deploy:** give it 2–3 minutes. If it still fails with a dynamic-config error, remove the `DYNAMIC_CONFIG_FILE_PATH` line from `deploy/postiz-stack.yml` in your fork and redeploy.
+- **Upgrading Postiz:** set `POSTIZ_TAG` to a version and update the stack. Read the [Postiz migration notes](https://docs.postiz.com/installation/migration) before jumping major versions.

@@ -450,6 +450,7 @@ func (h *Handlers) Render(ctx context.Context, t *asynq.Task) error {
 		permanent := ytdlp.IsPermanent(err)
 		if permanent || lastAttempt(ctx) {
 			h.clipStatus(context.WithoutCancel(ctx), c, "failed", 0, friendlyError(err), true)
+			h.releaseWaiting(context.WithoutCancel(ctx), c, "render failed: "+friendlyError(err))
 		}
 		return retryable(err)
 	}
@@ -785,7 +786,7 @@ func (h *Handlers) Publish(ctx context.Context, t *asynq.Task) error {
 	fail := func(err error) error {
 		if lastAttempt(ctx) {
 			_ = h.Store.SetPublicationResult(context.WithoutCancel(ctx), pub.ID, "failed", nil, trim(err.Error(), 1000))
-			h.Bus.Publish(ctx, events.Event{Kind: "publication", ID: pub.ID, Status: "failed", Error: err.Error()}, true)
+			h.Bus.Publish(ctx, events.Event{Kind: "publication", ID: pub.ID, VideoID: pub.VideoID, Status: "failed", Error: err.Error()}, true)
 		}
 		return err
 	}
@@ -811,7 +812,7 @@ func (h *Handlers) Publish(ctx context.Context, t *asynq.Task) error {
 		return fail(err)
 	}
 	resp, err := pc.CreatePost(ctx, postiz.CreatePostInput{
-		Content: pub.Content, Title: c.Title, When: pub.ScheduledAt, Media: m, Targets: targets, Draft: p.Draft,
+		Content: pub.Content, Title: c.Title, When: pub.ScheduledAt, Media: m, Targets: targets, Draft: p.Draft || pub.Draft,
 		Meta: postiz.VideoMeta{Visibility: c.Meta.Visibility, MadeForKids: c.Meta.MadeForKids, Tags: c.Meta.Tags},
 	})
 	if err != nil {
@@ -823,7 +824,7 @@ func (h *Handlers) Publish(ctx context.Context, t *asynq.Task) error {
 	if err := h.Store.SetPublicationResult(ctx, pub.ID, "sent", resp, ""); err != nil {
 		return err
 	}
-	h.Bus.Publish(ctx, events.Event{Kind: "publication", ID: pub.ID, Status: "sent"}, true)
+	h.Bus.Publish(ctx, events.Event{Kind: "publication", ID: pub.ID, VideoID: pub.VideoID, Status: "sent"}, true)
 	return nil
 }
 
@@ -921,7 +922,31 @@ func (h *Handlers) finishRender(ctx context.Context, c *store.Clip, tmpOut, outD
 		return err
 	}
 	h.clipStatus(ctx, c, "done", 1, "", true)
+	h.releaseWaiting(ctx, c, "")
 	return nil
+}
+
+// releaseWaiting hands publications that waited for this clip's render to
+// the publish queue, or fails them when the render failed (failReason != "").
+func (h *Handlers) releaseWaiting(ctx context.Context, c *store.Clip, failReason string) {
+	pubs, err := h.Store.WaitingPublications(ctx, c.ID)
+	if err != nil {
+		h.Log.Warn("waiting publications", "clip", c.ID, "err", err)
+		return
+	}
+	for _, p := range pubs {
+		if failReason != "" {
+			_ = h.Store.SetPublicationStatus(ctx, p.ID, "failed", failReason)
+			h.Bus.Publish(ctx, events.Event{Kind: "publication", ID: p.ID, VideoID: c.VideoID, Status: "failed", Error: failReason}, true)
+			continue
+		}
+		_ = h.Store.SetPublicationStatus(ctx, p.ID, "queued", "")
+		if err := h.Enq.Publish(ctx, PublishPayload{PublicationID: p.ID, Draft: p.Draft}); err != nil {
+			_ = h.Store.SetPublicationStatus(ctx, p.ID, "failed", "could not queue: "+err.Error())
+			continue
+		}
+		h.Bus.Publish(ctx, events.Event{Kind: "publication", ID: p.ID, VideoID: c.VideoID, Status: "queued"}, true)
+	}
 }
 
 // purgeUploadDerived frees the transcription audio (and a transcoded preview)

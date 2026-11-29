@@ -31,12 +31,17 @@ export default function LoginPage() {
           <span className="grid h-8 w-8 place-items-center rounded-md bg-accent text-white">✂</span> ClipForge
         </div>
         <div>
-          <label className="label">Email</label>
-          <input className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <label htmlFor="login-email" className="label">
+            Email
+          </label>
+          <input id="login-email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </div>
         <div>
-          <label className="label">Password</label>
+          <label htmlFor="login-password" className="label">
+            Password
+          </label>
           <input
+            id="login-password"
             className="input"
             type="password"
             autoComplete="current-password"

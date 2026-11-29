@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, PlayCircle, Save, Upload } from "lucide-react";
+import { Loader2, PlayCircle, PlugZap, Save, Upload } from "lucide-react";
 import { Shell } from "@/components/Shell";
-import { api, YT_CATEGORIES, type Settings, type SystemInfo, type Visibility } from "@/lib/api";
+import { api, YT_CATEGORIES, type Integration, type PublishTarget, type Settings, type SystemInfo, type Visibility } from "@/lib/api";
+import { cn } from "@/lib/util";
 import { ChipInput } from "@/components/ChipInput";
 import { cleanHashtag } from "@/components/editor/ClipDetailsTab";
 
@@ -14,7 +15,13 @@ const WHISPER_MODELS = ["tiny", "base", "base.en", "small", "small.en", "medium"
 export default function SettingsPage() {
   const [s, setS] = useState<Settings | null>(null);
   const [sys, setSys] = useState<SystemInfo | null>(null);
-  const [secrets, setSecrets] = useState<Record<SecretKey, string>>({ anthropicApiKey: "", openaiApiKey: "", groqApiKey: "", postizApiKey: "", geminiApiKey: "" });
+  const [secrets, setSecrets] = useState<Record<SecretKey, string>>({
+    anthropicApiKey: "",
+    openaiApiKey: "",
+    groqApiKey: "",
+    postizApiKey: "",
+    geminiApiKey: "",
+  });
   const [msg, setMsg] = useState("");
   const [cookieWarn, setCookieWarn] = useState("");
   const [models, setModels] = useState<{ list: string[]; loading: boolean; error: string }>({ list: [], loading: false, error: "" });
@@ -27,14 +34,23 @@ export default function SettingsPage() {
       setModels({ list: [], loading: false, error: (e as Error).message });
     }
   }
+  const [postiz, setPostiz] = useState<{ busy: boolean; error: string; channels: Integration[]; tested?: boolean }>({ busy: false, error: "", channels: [] });
   const [ytTest, setYtTest] = useState<null | "running" | { ok: boolean; cookiesUsed: boolean; title?: string; error?: string }>(null);
 
   useEffect(() => {
     api.settings().then((st) => {
       setS(st);
       if (st.secrets.geminiApiKey) loadModels();
+      if (st.postizUrl && st.secrets.postizApiKey)
+        api
+          .integrations()
+          .then((r) => setPostiz((p) => ({ ...p, channels: r.integrations || [] })))
+          .catch(() => {});
     });
-    api.system().then(setSys).catch(() => {});
+    api
+      .system()
+      .then(setSys)
+      .catch(() => {});
   }, []);
   if (!s) return <Shell>Loading…</Shell>;
   const set = (p: Partial<Settings>) => setS({ ...s, ...p });
@@ -83,7 +99,11 @@ export default function SettingsPage() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label">Provider</label>
-              <select className="input" value={s.transcribeProvider} onChange={(e) => set({ transcribeProvider: e.target.value as Settings["transcribeProvider"] })}>
+              <select
+                className="input"
+                value={s.transcribeProvider}
+                onChange={(e) => set({ transcribeProvider: e.target.value as Settings["transcribeProvider"] })}
+              >
                 <option value="local">Local whisper.cpp</option>
                 <option value="openai">OpenAI Whisper API</option>
                 <option value="groq">Groq Whisper API</option>
@@ -132,12 +152,16 @@ export default function SettingsPage() {
                 <option value="gemini">Gemini (Google)</option>
               </select>
             </div>
-            <div className="col-span-2">{secret("anthropicApiKey", "Anthropic API key", "Leave blank to keep the current key, or use ANTHROPIC_API_KEY in the environment.")}</div>
+            <div className="col-span-2">
+              {secret("anthropicApiKey", "Anthropic API key", "Leave blank to keep the current key, or use ANTHROPIC_API_KEY in the environment.")}
+            </div>
             <div className="col-span-2">
               <label className="label">Claude model</label>
               <input className="input font-mono" value={s.claudeModel} onChange={(e) => set({ claudeModel: e.target.value })} />
             </div>
-            <div className="col-span-2">{secret("geminiApiKey", "Gemini API key", "Create one at aistudio.google.com → Get API key. Or set GEMINI_API_KEY in the environment.")}</div>
+            <div className="col-span-2">
+              {secret("geminiApiKey", "Gemini API key", "Create one at aistudio.google.com → Get API key. Or set GEMINI_API_KEY in the environment.")}
+            </div>
             <div className="col-span-2">
               <label className="label">Gemini model</label>
               <div className="flex gap-2">
@@ -214,7 +238,12 @@ export default function SettingsPage() {
                 <label htmlFor="def-vis" className="label">
                   Visibility
                 </label>
-                <select id="def-vis" className="input" value={s.shortsVisibility || "public"} onChange={(e) => set({ shortsVisibility: e.target.value as Visibility })}>
+                <select
+                  id="def-vis"
+                  className="input"
+                  value={s.shortsVisibility || "public"}
+                  onChange={(e) => set({ shortsVisibility: e.target.value as Visibility })}
+                >
                   <option value="public">Public</option>
                   <option value="unlisted">Unlisted</option>
                   <option value="private">Private</option>
@@ -240,9 +269,87 @@ export default function SettingsPage() {
           <div className="space-y-3">
             <div>
               <label className="label">Public API URL</label>
-              <input className="input font-mono" value={s.postizUrl} onChange={(e) => set({ postizUrl: e.target.value })} placeholder="https://postiz.example.com/api/public/v1" />
+              <input
+                className="input font-mono"
+                value={s.postizUrl}
+                onChange={(e) => set({ postizUrl: e.target.value })}
+                placeholder="https://postiz.example.com/api/public/v1"
+              />
             </div>
             {secret("postizApiKey", "API key", "Postiz → Settings → Public API.")}
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={postiz.busy}
+                onClick={async () => {
+                  setPostiz({ busy: true, error: "", channels: postiz.channels });
+                  try {
+                    const r = await api.postizTest(s.postizUrl, secrets.postizApiKey);
+                    setPostiz({ busy: false, error: r.ok ? "" : r.error || "Connection failed", channels: r.integrations || [], tested: r.ok });
+                  } catch (e) {
+                    setPostiz({ busy: false, error: (e as Error).message, channels: [] });
+                  }
+                }}
+              >
+                {postiz.busy ? <Loader2 size={14} className="animate-spin" /> : <PlugZap size={14} />} Test connection
+              </button>
+              {postiz.tested && (
+                <span className="text-sm text-emerald-400">
+                  Connected · {postiz.channels.length} channel{postiz.channels.length === 1 ? "" : "s"}
+                </span>
+              )}
+              {postiz.error && <span className="text-sm text-red-400">{postiz.error}</span>}
+            </div>
+
+            <div>
+              <span className="label">Default channels for Publish all</span>
+              {postiz.channels.length === 0 && (s.publishTargets || []).length === 0 ? (
+                <p className="text-xs text-muted">
+                  Click Test connection to load your Postiz channels, then tick the ones to post to (e.g. your YouTube channel and Facebook Page).
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {mergeChannels(postiz.channels, s.publishTargets || []).map((ch) => {
+                    const on = (s.publishTargets || []).some((t) => t.integrationId === ch.integrationId);
+                    return (
+                      <label key={ch.integrationId} className={cn("flex items-center gap-2 text-sm", ch.missing && "text-muted")}>
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={(e) =>
+                            set({
+                              publishTargets: e.target.checked
+                                ? [...(s.publishTargets || []), { integrationId: ch.integrationId, identifier: ch.identifier, name: ch.name }]
+                                : (s.publishTargets || []).filter((t) => t.integrationId !== ch.integrationId),
+                            })
+                          }
+                        />
+                        {ch.name} <span className="text-xs text-muted">{ch.identifier}</span>
+                        {ch.missing && <span className="text-xs text-amber-300">not found in Postiz</span>}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="max-w-xs">
+              <label htmlFor="spacing" className="label">
+                Time between posts (minutes)
+              </label>
+              <input
+                id="spacing"
+                className="input"
+                type="number"
+                min={0}
+                step={15}
+                value={s.publishSpacingMin || 0}
+                onChange={(e) => set({ publishSpacingMin: Math.max(0, Number(e.target.value) || 0) })}
+              />
+              <p className="mt-1 text-[11px] text-muted">
+                0 posts everything at once. YouTube allows about 6 uploads a day per Google project, so 180–240 works well.
+              </p>
+            </div>
           </div>
         </Section>
 
@@ -259,16 +366,20 @@ export default function SettingsPage() {
             <b>{sys?.cookiesSet ? "uploaded" : "not set"}</b> · yt-dlp {sys?.ytdlpVersion}
           </p>
           <ol className="mb-3 list-decimal space-y-0.5 pl-5 text-xs text-muted">
-            <li>Open a <b>private/incognito</b> window and log in to YouTube with a <b>throwaway</b> Google account.</li>
+            <li>
+              Open a <b>private/incognito</b> window and log in to YouTube with a <b>throwaway</b> Google account.
+            </li>
             <li>In that same window, open youtube.com and export cookies with the &quot;Get cookies.txt LOCALLY&quot; extension (allow it in incognito).</li>
             <li>
               <b>Close the private window</b> right away. Browsing on in it makes YouTube rotate the cookies and the export stops working.
             </li>
-            <li>Upload the file here, then click <b>Test YouTube access</b>.</li>
+            <li>
+              Upload the file here, then click <b>Test YouTube access</b>.
+            </li>
           </ol>
           <p className="mb-3 text-xs text-muted">
-            For <b>subscriber-only Twitch VODs</b>, export cookies the same way while on twitch.tv with an account subscribed to that channel. Uploads are merged per site, so a
-            Twitch upload keeps your YouTube cookies (and vice versa).
+            For <b>subscriber-only Twitch VODs</b>, export cookies the same way while on twitch.tv with an account subscribed to that channel. Uploads are
+            merged per site, so a Twitch upload keeps your YouTube cookies (and vice versa).
           </p>
           {cookieWarn && <p className="mb-2 rounded bg-amber-950/40 p-2 text-xs text-amber-300">{cookieWarn}</p>}
           <div className="flex flex-wrap gap-2">
@@ -334,4 +445,13 @@ function Section({ title, children, id }: { title: string; children: React.React
       {children}
     </section>
   );
+}
+
+/** Channels from Postiz plus saved defaults that Postiz no longer lists. */
+function mergeChannels(live: Integration[], saved: PublishTarget[]): (PublishTarget & { missing?: boolean })[] {
+  const out: (PublishTarget & { missing?: boolean })[] = live
+    .filter((i) => !i.disabled)
+    .map((i) => ({ integrationId: i.id, identifier: i.identifier, name: i.name }));
+  for (const t of saved) if (!out.some((o) => o.integrationId === t.integrationId)) out.push({ ...t, missing: live.length > 0 });
+  return out;
 }

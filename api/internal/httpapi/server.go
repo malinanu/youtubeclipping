@@ -103,9 +103,12 @@ func (s *Server) Router() *gin.Engine {
 	p.PUT("/settings", s.putSettings)
 	p.POST("/settings/cookies", s.uploadCookies)
 	p.POST("/settings/youtube-test", s.youtubeTest)
+	p.POST("/settings/postiz-test", s.postizTest)
 	p.GET("/settings/gemini-models", s.geminiModels)
 	p.DELETE("/settings/cookies", s.deleteCookies)
 	p.GET("/postiz/integrations", s.postizIntegrations)
+	p.POST("/videos/:id/publish-all", s.withUUID(s.publishAll))
+	p.GET("/videos/:id/publications", s.withUUID(s.videoPublications))
 	return r
 }
 
@@ -821,6 +824,137 @@ func (s *Server) publishClip(c *gin.Context) {
 	c.JSON(202, pub)
 }
 
+// postText is what goes in the post body: description, then hashtags.
+func postText(cl *store.Clip) string {
+	parts := []string{}
+	if d := strings.TrimSpace(cl.Description); d != "" {
+		parts = append(parts, d)
+	}
+	if h := cl.Meta.HashtagLine(); h != "" {
+		parts = append(parts, h)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, cl.Title)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// scheduleAt returns when the i-th post of a batch goes out: nil = now.
+// With a start time, posts go out at start, start+spacing, ...; without one,
+// the first goes now and the rest every spacing.
+func scheduleAt(start *time.Time, spacing time.Duration, i int, now time.Time) *time.Time {
+	if start == nil && (spacing <= 0 || i == 0) {
+		return nil
+	}
+	base := now
+	if start != nil && start.After(now) {
+		base = *start
+	}
+	t := base.Add(time.Duration(i) * spacing).UTC()
+	return &t
+}
+
+// publishAll posts several clips to the chosen Postiz channels in one go.
+// Clips that are not rendered yet are rendered first; their posts wait and
+// are released by the render job.
+func (s *Server) publishAll(c *gin.Context) {
+	ctx := c.Request.Context()
+	v, err := s.Store.GetVideo(ctx, c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	var in struct {
+		ClipIDs    []string        `json:"clipIds"`
+		Targets    []postiz.Target `json:"targets"`
+		StartAt    *time.Time      `json:"startAt"`
+		SpacingMin int             `json:"spacingMin"`
+		Draft      bool            `json:"draft"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		bad(c, "invalid body")
+		return
+	}
+	if len(in.ClipIDs) == 0 {
+		bad(c, "select at least one clip")
+		return
+	}
+	if len(in.Targets) == 0 {
+		bad(c, "select at least one channel")
+		return
+	}
+	for _, t := range in.Targets {
+		if t.IntegrationID == "" || t.Identifier == "" {
+			bad(c, "each channel needs integrationId and identifier")
+			return
+		}
+	}
+	if in.SpacingMin < 0 || in.SpacingMin > 7*24*60 {
+		bad(c, "spacing must be between 0 minutes and 7 days")
+		return
+	}
+	eff := s.effective(ctx)
+	if !postiz.New(eff.PostizURL, eff.PostizAPIKey).Configured() {
+		bad(c, "Postiz is not configured; add its URL and API key in Settings")
+		return
+	}
+	targets, _ := json.Marshal(in.Targets)
+	now := time.Now()
+	type result struct {
+		ClipID      string     `json:"clipId"`
+		Status      string     `json:"status"`
+		ScheduledAt *time.Time `json:"scheduledAt"`
+		Error       string     `json:"error,omitempty"`
+	}
+	out := []result{}
+	for i, id := range in.ClipIDs {
+		cl, err := s.Store.GetClip(ctx, id)
+		if err != nil || cl.VideoID != v.ID {
+			out = append(out, result{ClipID: id, Status: "failed", Error: "clip not found in this video"})
+			continue
+		}
+		when := scheduleAt(in.StartAt, time.Duration(in.SpacingMin)*time.Minute, i, now)
+		rendering := cl.Status == "queued" || cl.Status == "rendering"
+		status := "queued"
+		if !cl.HasOutput || rendering {
+			status = "waiting"
+		}
+		pub, err := s.Store.CreatePublication(ctx, &store.Publication{ClipID: cl.ID, Integrations: targets,
+			Content: postText(cl), ScheduledAt: when, Status: status, Draft: in.Draft})
+		if err != nil {
+			out = append(out, result{ClipID: cl.ID, Status: "failed", Error: err.Error()})
+			continue
+		}
+		switch {
+		case status == "queued":
+			err = s.Enq.Publish(ctx, tasks.PublishPayload{PublicationID: pub.ID, Draft: in.Draft})
+		case !rendering:
+			if err = s.Store.SetClipStatus(ctx, cl.ID, "queued", 0, ""); err == nil {
+				err = s.Enq.Render(ctx, cl.ID)
+			}
+			if err == nil {
+				s.Bus.Publish(ctx, events.Event{Kind: "clip", ID: cl.ID, VideoID: cl.VideoID, Status: "queued"}, true)
+			}
+		}
+		if err != nil {
+			_ = s.Store.SetPublicationStatus(ctx, pub.ID, "failed", err.Error())
+			out = append(out, result{ClipID: cl.ID, Status: "failed", ScheduledAt: when, Error: err.Error()})
+			continue
+		}
+		out = append(out, result{ClipID: cl.ID, Status: status, ScheduledAt: when})
+	}
+	c.JSON(202, gin.H{"results": out})
+}
+
+func (s *Server) videoPublications(c *gin.Context) {
+	st, err := s.Store.VideoPublishStates(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(200, st)
+}
+
 func (s *Server) effective(ctx context.Context) tasks.Effective {
 	st, _ := s.Store.GetSettings(ctx)
 	return tasks.Resolve(s.Cfg, st)
@@ -908,7 +1042,7 @@ func (s *Server) getSettings(c *gin.Context) {
 		"transcribeProvider": eff.TranscribeProvider, "fallbackProvider": eff.FallbackProvider,
 		"fallbackOverMinutes": eff.FallbackOverMin, "claudeModel": eff.ClaudeModel,
 		"aiProvider": eff.AIProvider, "geminiModel": eff.GeminiModel,
-		"postizUrl":     eff.PostizURL,
+		"postizUrl": eff.PostizURL, "publishTargets": nonNilTargets(st.PublishTargets), "publishSpacingMin": st.PublishSpacingMin,
 		"suggestMinSec": eff.SuggestMinSec, "suggestMaxSec": eff.SuggestMaxSec, "suggestCount": eff.SuggestCount,
 		"suggestInstructions": eff.SuggestInstruction, "autoSuggest": eff.AutoSuggest,
 		"shortsHashtags": eff.ShortsDefaults.Hashtags, "shortsTags": eff.ShortsDefaults.Tags,
@@ -960,6 +1094,16 @@ func (s *Server) putSettings(c *gin.Context) {
 	}
 	next.ShortsHashtags, next.ShortsTags = defaults.Hashtags, defaults.Tags
 	next.ShortsCategory, next.ShortsVisibility = defaults.Category, defaults.Visibility
+	if next.PublishSpacingMin < 0 || next.PublishSpacingMin > 7*24*60 {
+		bad(c, "time between posts must be between 0 minutes and 7 days")
+		return
+	}
+	for _, t := range next.PublishTargets {
+		if t.IntegrationID == "" || t.Identifier == "" {
+			bad(c, "invalid default channel")
+			return
+		}
+	}
 	for _, k := range in.ClearSecrets {
 		switch k {
 		case "anthropicApiKey":
@@ -1105,6 +1249,44 @@ func (s *Server) geminiModels(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"models": models})
+}
+
+func nonNilTargets(t []store.PublishTarget) []store.PublishTarget {
+	if t == nil {
+		return []store.PublishTarget{}
+	}
+	return t
+}
+
+// postizTest checks a Postiz URL and key (the saved ones unless overridden)
+// by listing the connected channels.
+func (s *Server) postizTest(c *gin.Context) {
+	var in struct {
+		URL string `json:"url"`
+		Key string `json:"key"`
+	}
+	_ = c.ShouldBindJSON(&in)
+	eff := s.effective(c.Request.Context())
+	url, key := strings.TrimSpace(in.URL), strings.TrimSpace(in.Key)
+	if url == "" {
+		url = eff.PostizURL
+	}
+	if key == "" {
+		key = eff.PostizAPIKey
+	}
+	pc := postiz.New(url, key)
+	if !pc.Configured() {
+		c.JSON(200, gin.H{"ok": false, "error": "Enter the Postiz API URL and API key first."})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	list, err := pc.Integrations(ctx)
+	if err != nil {
+		c.JSON(200, gin.H{"ok": false, "error": postiz.FriendlyError(err)})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "integrations": list})
 }
 
 func (s *Server) deleteCookies(c *gin.Context) {
