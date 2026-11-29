@@ -7,8 +7,9 @@
 # See docs/DEPLOY-PORTAINER.md for the variables to set in Portainer.
 #
 # Postiz (publishing to YouTube/Facebook) runs in this same stack and adds only two
-# containers: postiz and temporal. Both store their data in your existing Postgres, and
-# Postiz uses this stack's Redis. Postiz listens on 127.0.0.1:${POSTIZ_PORT} behind
+# containers: postiz and temporal. Postiz stores its data in your existing Postgres (own
+# "postiz" schema in ClipForge's database) and uses this stack's Redis; Temporal keeps its
+# small state in a SQLite file in a volume. Postiz listens on 127.0.0.1:${POSTIZ_PORT} behind
 # CloudPanel at https://${POSTIZ_DOMAIN}; ClipForge reaches it internally at http://postiz:5000.
 # Setup (domain, YouTube/Facebook apps, API key): docs/DEPLOY-POSTIZ.md.
 
@@ -158,45 +159,24 @@ services:
     logging: *logging
 
   # Temporal: the workflow engine Postiz uses for scheduled posts (required since Postiz v2.12).
-  # Connects with ClipForge's DATABASE_URL (user, password, host, port) and keeps its data in
-  # two databases of its own, "temporal" and "temporal_visibility", created on first start
-  # (the role needs CREATEDB: ALTER ROLE clipforge CREATEDB). Search uses Postgres too, so no
-  # Elasticsearch. TEMPORAL_DB_USER/PASSWORD/HOST/PORT override the parsed values.
+  # Single-server mode: Temporal keeps its state in one SQLite file in the temporal-data
+  # volume, so it needs no database, no CREATEDB and no pg_hba changes. Plenty for one
+  # account's posting schedule. Internal only (no published port, no web UI).
   temporal:
-    image: temporalio/auto-setup:1.28.1
+    image: temporalio/admin-tools:1.28.1-tctl-1.18.4-cli-1.4.1
     restart: unless-stopped
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        u="$${DATABASE_URL#*://}"; creds="$${u%%@*}"; hp="$${u#*@}"; hp="$${hp%%/*}"
-        export POSTGRES_USER="$${TEMPORAL_DB_USER:-$${creds%%:*}}"
-        export POSTGRES_PWD="$${TEMPORAL_DB_PASSWORD:-$${creds#*:}}"
-        export POSTGRES_SEEDS="$${TEMPORAL_DB_HOST:-$${hp%%:*}}"
-        case "$$hp" in *:*) port="$${hp##*:}" ;; *) port=5432 ;; esac
-        export DB_PORT="$${TEMPORAL_DB_PORT:-$$port}"
-        exec /etc/temporal/entrypoint.sh autosetup
-    environment:
-      - DATABASE_URL=${DATABASE_URL}
-      - TEMPORAL_DB_USER=${TEMPORAL_DB_USER:-}
-      - TEMPORAL_DB_PASSWORD=${TEMPORAL_DB_PASSWORD:-}
-      - TEMPORAL_DB_HOST=${TEMPORAL_DB_HOST:-}
-      - TEMPORAL_DB_PORT=${TEMPORAL_DB_PORT:-}
-      - DB=postgres12
-      - DBNAME=temporal
-      - VISIBILITY_DBNAME=temporal_visibility
-      - ENABLE_ES=false
-      - TEMPORAL_NAMESPACE=default
-      # The official compose mounts ./dynamicconfig; Portainer git stacks can't bind
-      # repo files, so use the dynamic config file that ships in the image.
-      - DYNAMIC_CONFIG_FILE_PATH=config/dynamicconfig/docker.yaml
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    user: "0:0" # write to the named volume regardless of its ownership
+    entrypoint: ["temporal"]
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--port", "7233", "--headless",
+              "--db-filename", "/data/temporal.db", "--namespace", "default", "--log-level", "warn"]
+    volumes:
+      - temporal-data:/data
     healthcheck:
-      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "temporal:7233"]
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
       interval: 10s
       timeout: 5s
-      retries: 10
-      start_period: 60s
+      retries: 12
+      start_period: 20s
     logging: *logging
 
 volumes:
@@ -205,3 +185,4 @@ volumes:
   redisdata:
   postiz-config:
   postiz-uploads:
+  temporal-data:
