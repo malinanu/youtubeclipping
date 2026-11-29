@@ -140,7 +140,7 @@ POSTIZ_API_KEY=            # from Postiz → Settings → Public API (or paste i
 # Postiz, bundled in this stack (docs/DEPLOY-POSTIZ.md)
 POSTIZ_DOMAIN=postiz.example.com
 POSTIZ_JWT_SECRET=paste-openssl-rand-hex-32
-# Postiz and Temporal reuse DATABASE_URL (run once: ALTER ROLE clipforge CREATEDB;)
+# Postiz reuses DATABASE_URL (own "postiz" schema); Temporal needs no database
 POSTIZ_DISABLE_SIGNUP=false  # set to true after creating your Postiz account
 POSTIZ_PORT=4007
 YOUTUBE_CLIENT_ID=
