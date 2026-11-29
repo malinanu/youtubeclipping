@@ -268,13 +268,19 @@ export default function SettingsPage() {
         <Section title="Postiz">
           <div className="space-y-3">
             <div>
-              <label className="label">Public API URL</label>
+              <label htmlFor="postiz-url" className="label">
+                Public API URL
+              </label>
               <input
+                id="postiz-url"
                 className="input font-mono"
                 value={s.postizUrl}
                 onChange={(e) => set({ postizUrl: e.target.value })}
-                placeholder="https://postiz.example.com/api/public/v1"
+                placeholder="http://postiz:5000/api/public/v1"
               />
+              <p className="mt-1 text-[11px] text-muted">
+                Postiz in the same stack: <code>http://postiz:5000/api/public/v1</code> (the default). Elsewhere: <code>https://your-postiz-domain/api/public/v1</code>.
+              </p>
             </div>
             {secret("postizApiKey", "API key", "Postiz → Settings → Public API.")}
             <div className="flex flex-wrap items-center gap-3">

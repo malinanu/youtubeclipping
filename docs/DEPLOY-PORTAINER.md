@@ -135,8 +135,18 @@ GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
 OPENAI_API_KEY=
 GROQ_API_KEY=
-POSTIZ_API_URL=
-POSTIZ_API_KEY=
+POSTIZ_API_KEY=            # from Postiz → Settings → Public API (or paste it in ClipForge Settings)
+
+# Postiz, bundled in this stack (docs/DEPLOY-POSTIZ.md)
+POSTIZ_DOMAIN=postiz.example.com
+POSTIZ_JWT_SECRET=paste-openssl-rand-hex-32
+POSTIZ_DB_PASSWORD=random-string
+POSTIZ_DISABLE_SIGNUP=false  # set to true after creating your Postiz account
+POSTIZ_PORT=4007
+YOUTUBE_CLIENT_ID=
+YOUTUBE_CLIENT_SECRET=
+FACEBOOK_APP_ID=
+FACEBOOK_APP_SECRET=
 
 API_PORT=18080
 WEB_PORT=13000
@@ -227,5 +237,5 @@ Database migrations run automatically on start and are safe to re-run.
 - **Backups:** run `docker exec <postgres-container> pg_dump -U clipforge clipforge | gzip > clipforge-$(date +%F).sql.gz`. Rendered clips live in the `clipforge_media` volume.
 - **Disk:** editor previews and audio are deleted after `MEDIA_RETENTION_DAYS`. Rendered clips are kept until you delete them in the UI. Check usage with `docker system df -v | grep clipforge`.
 - **YouTube blocking** on Oracle IPs ("Sign in to confirm you're not a bot"): open **Settings → YouTube access**, follow the 4 incognito-export steps shown there, upload cookies.txt and click **Test YouTube access** until it shows ✅. Then Retry the video. If cookies alone don't work, set `YTDLP_PROXY` to a residential proxy. More detail in [DEPLOY-ORACLE.md §5](DEPLOY-ORACLE.md#5-youtube-from-a-datacenter-ip-important).
-- **Postiz:** set `POSTIZ_API_URL` to `https://postiz.example.com/api/public/v1` plus the API key, either in the stack env or in the UI under Settings.
+- **Postiz:** it runs in this stack once the `POSTIZ_*` variables are set. ClipForge reaches it internally at `http://postiz:5000/api/public/v1`. Paste the Postiz API key in Settings → Postiz. The full walkthrough is in [DEPLOY-POSTIZ.md](DEPLOY-POSTIZ.md).
 - **Transcription "killed by the system" (out of memory):** check with `free -h`, `docker stats --no-stream` and `sudo dmesg -T | grep -i -E "killed process|out of memory" | tail`. Progress is saved per 10-minute chunk, so **Retry resumes** where it stopped. To prevent it: add swap (see [DEPLOY-ORACLE.md §1](DEPLOY-ORACLE.md#1-server-prerequisites)), keep `HEAVY_JOBS=1` (transcription and renders take turns), use the `small.en`/`base` model, or set `WHISPER_THREADS=3`. Defaults are tuned for speed and memory: greedy decoding (`WHISPER_BEAM_SIZE=1`) and no context carry-over (`WHISPER_MAX_CONTEXT=0`, which also prevents repeated-phrase loops).

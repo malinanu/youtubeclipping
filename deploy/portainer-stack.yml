@@ -5,6 +5,11 @@
 # queue (bundled below), and prebuilt arm64 images from GHCR. CloudPanel's nginx is the public entry point:
 #   /api/* → 127.0.0.1:${API_PORT}   everything else → 127.0.0.1:${WEB_PORT}
 # See docs/DEPLOY-PORTAINER.md for the variables to set in Portainer.
+#
+# Postiz (publishing to YouTube/Facebook) runs in this same stack: its own Postgres,
+# Redis and Temporal services, Postiz on 127.0.0.1:${POSTIZ_PORT} behind CloudPanel at
+# https://${POSTIZ_DOMAIN}. ClipForge reaches it internally at http://postiz:5000.
+# Setup (domain, YouTube/Facebook apps, API key): docs/DEPLOY-POSTIZ.md.
 
 x-logging: &logging
   driver: json-file
@@ -30,7 +35,8 @@ x-backend: &backend
     GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
     OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     GROQ_API_KEY: ${GROQ_API_KEY:-}
-    POSTIZ_API_URL: ${POSTIZ_API_URL:-}
+    # Internal address of the bundled Postiz (no nginx, no upload size limit).
+    POSTIZ_API_URL: ${POSTIZ_API_URL:-http://postiz:5000/api/public/v1}
     POSTIZ_API_KEY: ${POSTIZ_API_KEY:-}
     WHISPER_MODEL: ${WHISPER_MODEL:-small}
     WHISPER_THREADS: ${WHISPER_THREADS:-4}
@@ -100,7 +106,158 @@ services:
     init: true
     logging: *logging
 
+  # ---------------- Postiz: publishing to YouTube / Facebook ----------------
+  postiz:
+    # Pin POSTIZ_TAG to a version (e.g. v2.x.y) so stack updates don't upgrade Postiz by surprise.
+    image: ghcr.io/gitroomhq/postiz-app:${POSTIZ_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      MAIN_URL: https://${POSTIZ_DOMAIN:?set POSTIZ_DOMAIN (e.g. postiz.example.com), see docs/DEPLOY-POSTIZ.md}
+      FRONTEND_URL: https://${POSTIZ_DOMAIN}
+      NEXT_PUBLIC_BACKEND_URL: https://${POSTIZ_DOMAIN}/api
+      BACKEND_INTERNAL_URL: http://localhost:3000
+      JWT_SECRET: ${POSTIZ_JWT_SECRET:?set POSTIZ_JWT_SECRET (openssl rand -hex 32)}
+      DATABASE_URL: postgresql://postiz:${POSTIZ_DB_PASSWORD:?set POSTIZ_DB_PASSWORD}@postiz-postgres:5432/postiz
+      REDIS_URL: redis://postiz-redis:6379
+      TEMPORAL_ADDRESS: temporal:7233
+      IS_GENERAL: "true"
+      DISABLE_REGISTRATION: ${POSTIZ_DISABLE_SIGNUP:-false}
+      RUN_CRON: "true"
+      STORAGE_PROVIDER: local
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+      API_LIMIT: ${POSTIZ_API_LIMIT:-90} # Public API create-post calls per hour
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      TIKTOK_CLIENT_ID: ${TIKTOK_CLIENT_ID:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      NX_ADD_PLUGINS: "false"
+    volumes:
+      - postiz-config:/config/
+      - postiz-uploads:/uploads/
+    ports:
+      - "127.0.0.1:${POSTIZ_PORT:-4007}:5000"
+    networks: [default, temporal]
+    healthcheck:
+      test: ["CMD", "node", "-e", "const r=require('http').get('http://localhost:5000/',res=>process.exit(res.statusCode<500?0:1));r.on('error',()=>process.exit(1));r.setTimeout(4000,()=>{r.destroy();process.exit(1)})"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      postiz-postgres: { condition: service_healthy }
+      postiz-redis: { condition: service_healthy }
+      temporal: { condition: service_healthy }
+    logging: *logging
+
+  postiz-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postiz
+      POSTGRES_PASSWORD: ${POSTIZ_DB_PASSWORD}
+      POSTGRES_DB: postiz
+    volumes:
+      - postiz-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postiz -d postiz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  postiz-redis:
+    image: redis:7.2
+    restart: unless-stopped
+    volumes:
+      - postiz-redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  # Temporal: the workflow engine Postiz uses for scheduled posts (required since Postiz v2.12).
+  temporal-elasticsearch:
+    image: elasticsearch:7.17.27
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms256m -Xmx256m
+      - xpack.security.enabled=false
+      - cluster.routing.allocation.disk.threshold_enabled=true
+      - cluster.routing.allocation.disk.watermark.low=512mb
+      - cluster.routing.allocation.disk.watermark.high=256mb
+      - cluster.routing.allocation.disk.watermark.flood_stage=128mb
+    volumes:
+      - temporal-elasticsearch:/usr/share/elasticsearch/data
+    networks: [temporal]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s\" || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    logging: *logging
+
+  temporal-postgresql:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal # only reachable on the internal temporal network
+    volumes:
+      - temporal-postgres:/var/lib/postgresql/data
+    networks: [temporal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  temporal:
+    image: temporalio/auto-setup:1.28.1
+    restart: unless-stopped
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=temporal
+      - POSTGRES_PWD=temporal
+      - POSTGRES_SEEDS=temporal-postgresql
+      - ENABLE_ES=true
+      - ES_SEEDS=temporal-elasticsearch
+      - ES_VERSION=v7
+      - TEMPORAL_NAMESPACE=default
+      # The official compose mounts ./dynamicconfig; Portainer git stacks can't bind
+      # repo files, so use the dynamic config file that ships in the image.
+      - DYNAMIC_CONFIG_FILE_PATH=config/dynamicconfig/docker.yaml
+    networks: [temporal]
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "temporal:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    depends_on:
+      temporal-postgresql: { condition: service_healthy }
+      temporal-elasticsearch: { condition: service_healthy }
+    logging: *logging
+
 volumes:
   media:
   models:
   redisdata:
+  postiz-config:
+  postiz-uploads:
+  postiz-postgres:
+  postiz-redis:
+  temporal-postgres:
+  temporal-elasticsearch:
+
+networks:
+  default:
+  temporal:

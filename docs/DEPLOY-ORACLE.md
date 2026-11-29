@@ -111,7 +111,7 @@ Twitch VODs and clips work without any of this.
 
 ## 6. Postiz on the same host
 
-Deploy Postiz with `deploy/postiz-stack.yml` on another subdomain, e.g. `postiz.example.com`. The full walkthrough, including the YouTube and Facebook developer apps, is in [DEPLOY-POSTIZ.md](DEPLOY-POSTIZ.md). Then:
+Postiz runs inside the ClipForge Portainer stack (`deploy/portainer-stack.yml`) and is served on its own subdomain, e.g. `postiz.example.com`. The full walkthrough, including the YouTube and Facebook developer apps, is in [DEPLOY-POSTIZ.md](DEPLOY-POSTIZ.md). Then:
 
 1. In Postiz, open **Settings → Public API** and copy the API key.
 2. In ClipForge, open **Settings → Postiz**. Set the URL to `https://postiz.example.com/api/public/v1` and paste the key.
