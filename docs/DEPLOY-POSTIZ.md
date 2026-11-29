@@ -24,25 +24,28 @@ Postiz is part of the ClipForge stack (`deploy/portainer-stack.yml`) and adds on
 
 Nothing is duplicated:
 
-- **Postgres:** your existing server. Postiz uses its own `postiz` **schema** inside ClipForge's database. It must not share ClipForge's tables, because Postiz's startup (`prisma db push`) reshapes whatever schema it is given. Temporal uses two databases of its own on the same server.
+- **Postgres:** your existing server, through the same `DATABASE_URL` ClipForge uses, so there's no extra connection string to set.
+  - Postiz works in its own `postiz` **schema** inside ClipForge's database. It must not share ClipForge's tables, because Postiz's startup (`prisma db push`) reshapes whatever schema it is given.
+  - Temporal logs in with the same user and keeps two databases of its own on that server.
 - **Redis:** the stack's `redis` container. Postiz uses DB 1 and ClipForge's job queue uses DB 0.
 
 ### 2a. One-time SQL on your Postgres
 
-Temporal creates its databases on first start, so it needs a login that is allowed to create databases. ClipForge's own user isn't (by design). Run this once as a superuser, e.g. `sudo -u postgres psql`:
+Temporal creates its two databases (`temporal`, `temporal_visibility`) on first start, so the database user from `DATABASE_URL` must be allowed to create databases. Run this once as a superuser, e.g. `sudo -u postgres psql`:
 
 ```sql
-CREATE ROLE temporal LOGIN CREATEDB PASSWORD 'choose-a-password';
+ALTER ROLE clipforge CREATEDB;
 ```
 
-Use **letters and digits only** for every database password in this guide. Characters like `/ + @ : # ?` break connection URLs.
+That's the only database change. ClipForge's own tables and migrations are unaffected.
 
-**Allow connections from the stack.** Postgres must accept the `temporal` role from the Docker network, the same way it already accepts ClipForge.
-- If your `pg_hba.conf` lists databases by name (e.g. `host clipforge clipforge 172.16.0.0/12 scram-sha-256`), add a line for Temporal and reload Postgres:
-  ```
-  host temporal,temporal_visibility,postgres temporal 172.16.0.0/12 scram-sha-256
-  ```
-- If it uses `all`, there's nothing to do.
+**Allow connections to the new databases.** This only matters if your `pg_hba.conf` lists databases by name (e.g. `host clipforge clipforge 172.16.0.0/12 scram-sha-256`). In that case, add this line and reload Postgres:
+```
+host temporal,temporal_visibility,postgres clipforge 172.16.0.0/12 scram-sha-256
+```
+If it uses `all`, there's nothing to do.
+
+The connection URL must have a password without `/ + @ : # ?`, or have them URL-encoded. It also needs a `?` part (e.g. `?sslmode=disable`), because `&schema=postiz` is appended to it.
 
 ### 2b. Stack variables
 
@@ -53,10 +56,8 @@ Use **letters and digits only** for every database password in this guide. Chara
    |---|---|
    | `POSTIZ_DOMAIN` | `postiz.example.com`, with no `https://` |
    | `POSTIZ_JWT_SECRET` | output of `openssl rand -hex 32` |
-   | `POSTIZ_DATABASE_URL` | your `DATABASE_URL` with `schema=postiz` added. Use `&schema=postiz` if the URL already has `?…`, otherwise `?schema=postiz`. Example: `postgres://clipforge:pw@172.17.0.1:5432/clipforge?sslmode=disable&schema=postiz` |
-   | `TEMPORAL_DB_PASSWORD` | the password from step 2a |
-   | `TEMPORAL_DB_HOST` | optional, default `172.17.0.1`, the same host as in your `DATABASE_URL` |
-   | `TEMPORAL_DB_PORT`, `TEMPORAL_DB_USER` | optional, defaults `5432` and `temporal` |
+   | `POSTIZ_DATABASE_URL` | optional. Defaults to your `DATABASE_URL` plus `&schema=postiz`. Set it only if your `DATABASE_URL` has no `?…` part. |
+   | `TEMPORAL_DB_USER`, `TEMPORAL_DB_PASSWORD`, `TEMPORAL_DB_HOST`, `TEMPORAL_DB_PORT` | optional. By default these are read from your `DATABASE_URL`. Set them only to give Temporal a different database login. |
    | `POSTIZ_DISABLE_SIGNUP` | `false` for now (step 4 switches it to `true`) |
    | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | from step 5. Leave empty for the first deploy and update the stack later. |
    | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | from step 6. Same as above. |
@@ -170,8 +171,8 @@ Each clip card then shows *Rendering → Queued → Scheduled/Posted*, or *Faile
 - **Facebook posts aren't visible to others:** the Meta app is still in Development mode (see step 6).
 - **Upload to Postiz fails with 413:** raise `client_max_body_size` in the Postiz vhost (step 3).
 - **Temporal keeps restarting on first deploy:** check its log.
-  - `password authentication failed` or `no pg_hba.conf entry`: fix the role, password or `pg_hba.conf` (step 2a).
-  - `permission denied to create database`: the role lacks `CREATEDB`.
+  - `password authentication failed` or `no pg_hba.conf entry`: allow the `temporal`, `temporal_visibility` and `postgres` databases in `pg_hba.conf` (step 2a).
+  - `permission denied to create database`: run `ALTER ROLE clipforge CREATEDB;` (step 2a).
   - A dynamic-config error: remove the `DYNAMIC_CONFIG_FILE_PATH` line from the `temporal` service in `deploy/portainer-stack.yml` in your fork.
-- **Postiz log shows `P1013 … invalid port number`:** the password in `POSTIZ_DATABASE_URL` contains a special character. Use a letters-and-digits password, or URL-encode it (`/` → `%2F`, `@` → `%40`, `+` → `%2B`).
+- **Postiz log shows `P1013 … invalid port number`:** the password in your `DATABASE_URL` contains a special character. Use a letters-and-digits password, or URL-encode it (`/` → `%2F`, `@` → `%40`, `+` → `%2B`).
 - **Upgrading Postiz:** set `POSTIZ_TAG` to a version and update the stack. Read the [Postiz migration notes](https://docs.postiz.com/installation/migration) before jumping major versions.

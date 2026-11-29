@@ -120,9 +120,9 @@ services:
       NEXT_PUBLIC_BACKEND_URL: https://${POSTIZ_DOMAIN}/api
       BACKEND_INTERNAL_URL: http://localhost:3000
       JWT_SECRET: ${POSTIZ_JWT_SECRET:?set POSTIZ_JWT_SECRET (openssl rand -hex 32)}
-      # Your DATABASE_URL with schema=postiz added, e.g.
-      # postgres://clipforge:pw@172.17.0.1:5432/clipforge?sslmode=disable&schema=postiz
-      DATABASE_URL: ${POSTIZ_DATABASE_URL:?set POSTIZ_DATABASE_URL (your DATABASE_URL plus schema=postiz), see docs/DEPLOY-POSTIZ.md}
+      # ClipForge's DATABASE_URL in a separate "postiz" schema. Assumes the URL already
+      # has a "?" (e.g. ?sslmode=disable); otherwise set POSTIZ_DATABASE_URL yourself.
+      DATABASE_URL: ${POSTIZ_DATABASE_URL:-${DATABASE_URL}&schema=postiz}
       REDIS_URL: redis://redis:6379/1
       TEMPORAL_ADDRESS: temporal:7233
       IS_GENERAL: "true"
@@ -158,18 +158,30 @@ services:
     logging: *logging
 
   # Temporal: the workflow engine Postiz uses for scheduled posts (required since Postiz v2.12).
-  # Stores its data in your existing Postgres (databases "temporal" and "temporal_visibility",
-  # created on first start by the TEMPORAL_DB_USER role, which needs CREATEDB) and uses
-  # Postgres for search too, so no Elasticsearch is needed.
+  # Connects with ClipForge's DATABASE_URL (user, password, host, port) and keeps its data in
+  # two databases of its own, "temporal" and "temporal_visibility", created on first start
+  # (the role needs CREATEDB: ALTER ROLE clipforge CREATEDB). Search uses Postgres too, so no
+  # Elasticsearch. TEMPORAL_DB_USER/PASSWORD/HOST/PORT override the parsed values.
   temporal:
     image: temporalio/auto-setup:1.28.1
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        u="$${DATABASE_URL#*://}"; creds="$${u%%@*}"; hp="$${u#*@}"; hp="$${hp%%/*}"
+        export POSTGRES_USER="$${TEMPORAL_DB_USER:-$${creds%%:*}}"
+        export POSTGRES_PWD="$${TEMPORAL_DB_PASSWORD:-$${creds#*:}}"
+        export POSTGRES_SEEDS="$${TEMPORAL_DB_HOST:-$${hp%%:*}}"
+        case "$$hp" in *:*) port="$${hp##*:}" ;; *) port=5432 ;; esac
+        export DB_PORT="$${TEMPORAL_DB_PORT:-$$port}"
+        exec /etc/temporal/entrypoint.sh autosetup
     environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - TEMPORAL_DB_USER=${TEMPORAL_DB_USER:-}
+      - TEMPORAL_DB_PASSWORD=${TEMPORAL_DB_PASSWORD:-}
+      - TEMPORAL_DB_HOST=${TEMPORAL_DB_HOST:-}
+      - TEMPORAL_DB_PORT=${TEMPORAL_DB_PORT:-}
       - DB=postgres12
-      - POSTGRES_SEEDS=${TEMPORAL_DB_HOST:-172.17.0.1}
-      - DB_PORT=${TEMPORAL_DB_PORT:-5432}
-      - POSTGRES_USER=${TEMPORAL_DB_USER:-temporal}
-      - POSTGRES_PWD=${TEMPORAL_DB_PASSWORD:?set TEMPORAL_DB_PASSWORD, see docs/DEPLOY-POSTIZ.md}
       - DBNAME=temporal
       - VISIBILITY_DBNAME=temporal_visibility
       - ENABLE_ES=false
