@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { Section } from "@/components/editor/Section";
 import { StackPreview } from "@/components/editor/StackPreview";
-import { defaultStackLayout } from "@/lib/framing";
+import { bandAspects, clampRect, defaultGameRect, fitRect, fitStackLayout, newStackLayout } from "@/lib/framing";
 import { ClipDetailsTab, detailsReady, hashtagLine } from "@/components/editor/ClipDetailsTab";
 import {
   api,
@@ -296,7 +296,7 @@ export function ClipPanel({
                                 ? { ...draft.layout, mode: "single" }
                                 : draft.layout.mode === "stack"
                                   ? draft.layout
-                                  : { ...(stack.defaultLayout?.mode === "stack" ? stack.defaultLayout : defaultStackLayout()) },
+                                  : startStack(stack.defaultLayout, draft.aspect, srcAspect(stack.getVideo)),
                           })
                         }
                       >
@@ -516,102 +516,221 @@ function stripState(c: Clip) {
   };
 }
 
-/** Facecam + gameplay controls: auto-detect, split, headline, preview, video default. */
+function srcAspect(getVideo: () => HTMLVideoElement | null): number {
+  const v = getVideo();
+  return v && v.videoWidth > 0 ? v.videoWidth / v.videoHeight : 16 / 9;
+}
+
+/** First stack layout for a clip: the video's saved default, or a fresh corner-facecam layout. */
+function startStack(def: ClipLayout | undefined, aspect: Aspect, src: number): ClipLayout {
+  if (def?.mode !== "stack") return newStackLayout(aspect, src);
+  const l = fitStackLayout(def, aspect, src);
+  // Layouts saved before boxes kept their band shape used the whole frame as gameplay.
+  if (def.game.w >= 0.99 && def.game.h >= 0.99) l.game = defaultGameRect(l.cam, bandAspects(aspect, l.split)[1], src);
+  return { ...l, headline: { ...l.headline, text: "" } };
+}
+
+const CORNERS = [
+  ["tl", "Top left"],
+  ["tr", "Top right"],
+  ["bl", "Bottom left"],
+  ["br", "Bottom right"],
+] as const;
+
+function Step({ n, title, hint, children }: { n: number; title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline gap-2">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent/25 text-[11px] font-semibold text-accent">{n}</span>
+        <span className="text-sm font-medium">{title}</span>
+      </div>
+      {hint && <p className="pl-7 text-[11px] text-muted">{hint}</p>}
+      <div className="pl-7">{children}</div>
+    </div>
+  );
+}
+
+/** Facecam + gameplay controls: facecam, gameplay, sizes, headline, preview, video default. */
 function StackControls({ draft, set, stack }: { draft: Clip; set: (p: Partial<Clip>) => void; stack: Parameters<typeof ClipPanel>[0]["stack"] }) {
   const l = draft.layout;
+  const src = srcAspect(stack.getVideo);
   const setL = (p: Partial<ClipLayout>) => set({ layout: { ...l, ...p } });
   const [detect, setDetect] = useState<{ busy: boolean; msg: string; err: boolean }>({ busy: false, msg: "", err: false });
   const [saving, setSaving] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
   const headline = (l.headline.text || draft.title).trim();
+  const [topA, botA] = bandAspects(draft.aspect, l.split);
+
+  const camTo = (c: (typeof CORNERS)[number][0]) => {
+    const r = l.cam;
+    setL({ cam: clampRect({ ...r, x: c[1] === "l" ? 0 : 1 - r.w, y: c[0] === "t" ? 0 : 1 - r.h }) });
+  };
+  const camSize = (f: number) => {
+    const r = l.cam;
+    const g = fitRect({ ...r, w: r.w * f, h: r.h * f }, topA, src);
+    // Grow/shrink from the corner the facecam sits in.
+    const right = r.x + r.w / 2 > 0.5;
+    const bottom = r.y + r.h / 2 > 0.5;
+    setL({ cam: clampRect({ ...g, x: right ? r.x + r.w - g.w : r.x, y: bottom ? r.y + r.h - g.h : r.y }) });
+  };
+  const gameTo = (where: "left" | "center" | "right" | "auto") => {
+    if (where === "auto") return setL({ game: defaultGameRect(l.cam, botA, src) });
+    const g = l.game;
+    setL({ game: clampRect({ ...g, x: where === "left" ? 0 : where === "right" ? 1 - g.w : 0.5 - g.w / 2 }) });
+  };
+  const saveDefault = async (all: boolean) => {
+    if (all && !confirm("Use this facecam/gameplay layout on every clip of this video? Each clip keeps its own headline.")) return;
+    setSaving(all ? "all" : "default");
+    setSavedMsg("");
+    try {
+      const r = await api.setVideoLayout(stack.videoId, l, all);
+      stack.onDefaultSaved(r.layout, all);
+      setSavedMsg(all ? `Applied to ${r.updatedClips} clip${r.updatedClips === 1 ? "" : "s"}.` : "Saved. New clips of this video start with this layout.");
+    } catch (e) {
+      setSavedMsg((e as Error).message);
+    } finally {
+      setSaving("");
+    }
+  };
+
   return (
-    <div className="space-y-3">
-      <p className="text-[11px] text-muted">Drag the cyan Facecam and violet Gameplay boxes on the video. Drag a corner to resize.</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          className="btn-ghost"
-          disabled={detect.busy}
-          onClick={async () => {
-            setDetect({ busy: true, msg: "", err: false });
-            try {
-              const r = await api.detectFacecam(stack.videoId, draft.startMs, draft.endMs);
-              setL({ cam: r.cam });
-              setDetect({ busy: false, msg: "Facecam found. Adjust the box if needed.", err: false });
-            } catch (e) {
-              setDetect({ busy: false, msg: (e as Error).message, err: true });
-            }
-          }}
-        >
-          {detect.busy ? <Loader2 size={14} className="animate-spin" /> : <ScanFace size={14} />} Auto-detect facecam
-        </button>
-        {detect.msg && <span className={cn("text-xs", detect.err ? "text-amber-300" : "text-emerald-400")}>{detect.msg}</span>}
-      </div>
-      <div>
-        <label htmlFor="split" className="label">
-          Facecam height ({Math.round(l.split * 100)}%)
-        </label>
+    <div className="space-y-4">
+      <Step n={1} title="Facecam" hint="Pick the corner, or drag the cyan box on the video. Drag its corner dot to resize.">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 gap-1" role="group" aria-label="Facecam corner">
+            {CORNERS.map(([c, label]) => {
+              const on = Math.abs(l.cam.x - (c[1] === "l" ? 0 : 1 - l.cam.w)) < 0.01 && Math.abs(l.cam.y - (c[0] === "t" ? 0 : 1 - l.cam.h)) < 0.01;
+              return (
+                <button
+                  key={c}
+                  title={label}
+                  aria-label={`Facecam ${label.toLowerCase()}`}
+                  aria-pressed={on}
+                  onClick={() => camTo(c)}
+                  className={cn("relative h-7 w-11 rounded border", on ? "border-cyan-400 bg-cyan-400/15" : "border-line bg-panel2 hover:border-muted")}
+                >
+                  <span
+                    className={cn("absolute h-2.5 w-3.5 rounded-sm", on ? "bg-cyan-400" : "bg-muted")}
+                    style={{ [c[0] === "t" ? "top" : "bottom"]: 3, [c[1] === "l" ? "left" : "right"]: 3 }}
+                  />
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex gap-1">
+            <button className="btn-ghost h-7 px-2 text-xs" onClick={() => camSize(0.9)} aria-label="Smaller facecam box">
+              −
+            </button>
+            <button className="btn-ghost h-7 px-2 text-xs" onClick={() => camSize(1.1)} aria-label="Bigger facecam box">
+              +
+            </button>
+          </div>
+          <button
+            className="btn-ghost h-7 text-xs"
+            disabled={detect.busy}
+            onClick={async () => {
+              setDetect({ busy: true, msg: "", err: false });
+              try {
+                const r = await api.detectFacecam(stack.videoId, draft.startMs, draft.endMs);
+                setL({ cam: fitRect(r.cam, topA, src) });
+                setDetect({ busy: false, msg: "Found the face. Adjust the box if needed.", err: false });
+              } catch (e) {
+                setDetect({ busy: false, msg: (e as Error).message, err: true });
+              }
+            }}
+          >
+            {detect.busy ? <Loader2 size={13} className="animate-spin" /> : <ScanFace size={13} />} Find face
+          </button>
+        </div>
+        {detect.msg && <p className={cn("mt-1 text-[11px]", detect.err ? "text-amber-300" : "text-emerald-400")}>{detect.msg}</p>}
+      </Step>
+
+      <Step n={2} title="Gameplay" hint="The violet box. Keep the facecam out of it, or it shows twice.">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Gameplay position">
+          {(
+            [
+              ["auto", "Beside facecam"],
+              ["left", "Left"],
+              ["center", "Centre"],
+              ["right", "Right"],
+            ] as const
+          ).map(([w, label]) => (
+            <button key={w} className="btn-ghost h-7 px-2.5 text-xs" onClick={() => gameTo(w)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </Step>
+
+      <Step n={3} title={`Split · facecam ${Math.round(l.split * 100)}% of the height`}>
         <input
-          id="split"
           type="range"
+          aria-label="Facecam share of the height"
           min={0.2}
           max={0.65}
           step={0.01}
           value={l.split}
-          onChange={(e) => setL({ split: Number(e.target.value) })}
+          onChange={(e) => set({ layout: fitStackLayout({ ...l, split: Number(e.target.value) }, draft.aspect, src) })}
           className="w-full accent-[#7c5cff]"
         />
-      </div>
-      <div className="space-y-1">
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={l.headline.enabled} onChange={(e) => setL({ headline: { ...l.headline, enabled: e.target.checked } })} /> Headline
-          between the two
+      </Step>
+
+      <Step n={4} title="Headline">
+        <label className="mb-1.5 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={l.headline.enabled} onChange={(e) => setL({ headline: { ...l.headline, enabled: e.target.checked } })} /> Show text
+          between facecam and gameplay
         </label>
         {l.headline.enabled && (
-          <input
-            className="input"
-            aria-label="Headline text"
-            value={l.headline.text}
-            maxLength={120}
-            placeholder={draft.title || "e.g. Never Help NPCs"}
-            onChange={(e) => setL({ headline: { ...l.headline, text: e.target.value } })}
-          />
+          <>
+            <input
+              className="input"
+              aria-label="Headline text"
+              value={l.headline.text}
+              maxLength={120}
+              placeholder={draft.title || "e.g. Never Help NPCs"}
+              onChange={(e) => setL({ headline: { ...l.headline, text: e.target.value } })}
+            />
+            <p className={cn("mt-1 text-[11px]", headline.length > 35 ? "text-amber-300" : "text-muted")}>
+              {l.headline.text ? `${headline.length}/35 characters fit on 1–2 lines` : "Empty uses the clip title"}
+            </p>
+          </>
         )}
-        {l.headline.enabled && <p className="text-[11px] text-muted">Empty uses the clip title. Keep it under ~35 characters so it fits on 1–2 lines.</p>}
+      </Step>
+
+      <div className="rounded-lg border border-line bg-bg/40 p-3">
+        <p className="mb-2 text-center text-[11px] uppercase tracking-wide text-muted">Preview</p>
+        <StackPreview
+          getVideo={stack.getVideo}
+          layout={l}
+          aspect={draft.aspect}
+          headline={headline}
+          captions={stack.captions}
+          t={stack.t}
+          startMs={draft.startMs}
+          endMs={draft.endMs}
+        />
       </div>
-      <StackPreview getVideo={stack.getVideo} layout={l} aspect={draft.aspect} headline={headline} captions={stack.captions} t={stack.t} />
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          className="btn-ghost justify-center"
-          disabled={!!saving}
-          title="New clips of this video start with this layout"
-          onClick={async () => {
-            setSaving("default");
-            try {
-              const r = await api.setVideoLayout(stack.videoId, l, false);
-              stack.onDefaultSaved(r.layout, false);
-            } finally {
-              setSaving("");
-            }
-          }}
-        >
-          {saving === "default" ? <Loader2 size={14} className="animate-spin" /> : <Pin size={14} />} Use for new clips
-        </button>
-        <button
-          className="btn-ghost justify-center"
-          disabled={!!saving}
-          title="Set this layout on every clip of this video (each keeps its own headline text)"
-          onClick={async () => {
-            if (!confirm("Apply this facecam/gameplay layout to every clip of this video?")) return;
-            setSaving("all");
-            try {
-              const r = await api.setVideoLayout(stack.videoId, l, true);
-              stack.onDefaultSaved(r.layout, true);
-            } finally {
-              setSaving("");
-            }
-          }}
-        >
-          {saving === "all" ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Apply to all clips
-        </button>
+
+      <div className="space-y-1.5">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            className="btn-ghost justify-center"
+            disabled={!!saving}
+            title="New clips of this video start with this layout"
+            onClick={() => saveDefault(false)}
+          >
+            {saving === "default" ? <Loader2 size={14} className="animate-spin" /> : <Pin size={14} />} Use for new clips
+          </button>
+          <button
+            className="btn-ghost justify-center"
+            disabled={!!saving}
+            title="Set this layout on every clip of this video"
+            onClick={() => saveDefault(true)}
+          >
+            {saving === "all" ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Apply to all clips
+          </button>
+        </div>
+        {savedMsg && <p className="text-center text-[11px] text-emerald-400">{savedMsg}</p>}
       </div>
     </div>
   );

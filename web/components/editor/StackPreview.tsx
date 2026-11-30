@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Pause, Play } from "lucide-react";
 import type { Aspect, ClipLayout, Rect, StyleConfig, Word } from "@/lib/api";
 import { CaptionPreview, canvasSize } from "@/components/CaptionPreview";
 import { stackHeights } from "@/lib/framing";
@@ -18,6 +19,8 @@ export function StackPreview({
   headline,
   captions,
   t,
+  startMs,
+  endMs,
 }: {
   getVideo: () => HTMLVideoElement | null;
   layout: ClipLayout;
@@ -25,12 +28,45 @@ export function StackPreview({
   headline: string;
   captions: { words: Word[]; style: StyleConfig } | null;
   t: number;
+  startMs: number;
+  endMs: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [cw, ch] = canvasSize(aspect);
   const [topH, botH] = stackHeights(ch, layout.split);
   const [box, setBox] = useState(0);
   const wrap = useRef<HTMLDivElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const range = useRef({ startMs, endMs });
+  range.current = { startMs, endMs };
+
+  // Mirror the editor video's play state; the preview draws from that element.
+  useEffect(() => {
+    const v = getVideo();
+    if (!v) return;
+    const sync = () => setPlaying(!v.paused);
+    sync();
+    v.addEventListener("play", sync);
+    v.addEventListener("pause", sync);
+    return () => {
+      v.removeEventListener("play", sync);
+      v.removeEventListener("pause", sync);
+    };
+  }, [getVideo]);
+
+  const toggle = () => {
+    const v = getVideo();
+    if (!v) return;
+    if (!v.paused) return v.pause();
+    const { startMs: s0, endMs: e0 } = range.current;
+    const ms = v.currentTime * 1000;
+    if (ms < s0 || ms >= e0 - 50) v.currentTime = s0 / 1000;
+    void v.play();
+  };
+  const seek = (ms: number) => {
+    const v = getVideo();
+    if (v) v.currentTime = ms / 1000;
+  };
 
   useEffect(() => {
     const el = wrap.current;
@@ -55,6 +91,8 @@ export function StackPreview({
           band(ctx, v, layout.game, topH, botH, cw);
         }
         if (layout.headline.enabled && headline.trim()) drawHeadline(ctx, headline.trim(), cw, topH);
+        // Loop inside the clip while previewing.
+        if (v && !v.paused && v.currentTime * 1000 >= range.current.endMs) v.currentTime = range.current.startMs / 1000;
       }
       raf = requestAnimationFrame(draw);
     };
@@ -65,10 +103,46 @@ export function StackPreview({
   // Captions sit in the gameplay band (same rule as the Go renderer).
   const capStyle = captions ? stackCaptionStyle(captions.style, ch, topH, botH) : null;
 
+  const dur = Math.max(1, endMs - startMs);
+  const pos = Math.min(dur, Math.max(0, t - startMs));
+  const fmt = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms / 1000) % 60)).padStart(2, "0")}`;
   return (
-    <div ref={wrap} className="relative mx-auto overflow-hidden rounded-lg border border-line bg-black" style={{ aspectRatio: `${cw} / ${ch}`, height: 360 }}>
-      <canvas ref={ref} width={cw} height={ch} className="absolute inset-0 h-full w-full" aria-label="Preview of the stacked clip" />
-      {captions && capStyle && box > 0 && <CaptionPreview words={captions.words} t={t} style={capStyle} aspect={aspect} frameH={box} />}
+    <div className="mx-auto w-fit space-y-2">
+      <div
+        ref={wrap}
+        className="group relative cursor-pointer overflow-hidden rounded-lg border border-line bg-black"
+        style={{ aspectRatio: `${cw} / ${ch}`, height: 400 }}
+        onClick={toggle}
+        title={playing ? "Pause" : "Play the clip"}
+      >
+        <canvas ref={ref} width={cw} height={ch} className="absolute inset-0 h-full w-full" aria-label="Preview of the stacked clip" />
+        {captions && capStyle && box > 0 && <CaptionPreview words={captions.words} t={t} style={capStyle} aspect={aspect} frameH={box} />}
+        <div
+          className={`absolute inset-0 flex items-center justify-center transition-opacity ${playing ? "opacity-0 group-hover:opacity-100" : "opacity-100"}`}
+        >
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-black/60 text-white">
+            {playing ? <Pause size={22} /> : <Play size={22} className="ml-0.5" />}
+          </span>
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <button className="btn-ghost h-8 w-8 justify-center p-0" onClick={toggle} aria-label={playing ? "Pause preview" : "Play preview"}>
+          {playing ? <Pause size={14} /> : <Play size={14} />}
+        </button>
+        <input
+          type="range"
+          aria-label="Preview position"
+          min={0}
+          max={dur}
+          step={100}
+          value={pos}
+          onChange={(e) => seek(startMs + Number(e.target.value))}
+          className="min-w-0 flex-1 accent-[#7c5cff]"
+        />
+        <span className="w-20 shrink-0 text-right font-mono text-[11px] text-muted">
+          {fmt(pos)} / {fmt(dur)}
+        </span>
+      </div>
     </div>
   );
 }

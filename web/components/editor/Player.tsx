@@ -3,7 +3,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Aspect, ClipLayout, Rect, StyleConfig, TrackBox, TrackPoint, Word } from "@/lib/api";
 import { CaptionPreview, canvasSize } from "@/components/CaptionPreview";
-import { cropXForU, uAt } from "@/lib/framing";
+import { bandAspects, clampRect, cropXForU, uAt } from "@/lib/framing";
 
 export type PlayerHandle = {
   seek: (ms: number) => void;
@@ -205,7 +205,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
         </div>
       )}
       {stackLayout && scale > 0 && overlay?.onLayout && (
-        <StackBoxes layout={stackLayout} area={{ x: offX, y: offY, w: dispW, h: dispH }} onChange={overlay.onLayout} />
+        <StackBoxes layout={stackLayout} aspect={overlay.aspect} area={{ x: offX, y: offY, w: dispW, h: dispH }} onChange={overlay.onLayout} />
       )}
       {pick && (
         <div
@@ -245,16 +245,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
 /** Two draggable, resizable boxes (facecam, gameplay) over the displayed video. */
 function StackBoxes({
   layout,
+  aspect,
   area,
   onChange,
 }: {
   layout: ClipLayout;
+  aspect: Aspect;
   area: { x: number; y: number; w: number; h: number };
   onChange: (l: ClipLayout) => void;
 }) {
   const drag = useRef<{ key: "cam" | "game"; mode: "move" | "resize"; x: number; y: number; r: Rect } | null>(null);
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-  const round = (v: number) => Math.round(v * 1000) / 1000;
   const start = (key: "cam" | "game", mode: "move" | "resize") => (e: React.PointerEvent) => {
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -269,9 +270,14 @@ function StackBoxes({
     if (d.mode === "move") {
       r = { ...d.r, x: clamp(d.r.x + dx, 0, 1 - d.r.w), y: clamp(d.r.y + dy, 0, 1 - d.r.h) };
     } else {
-      r = { ...d.r, w: clamp(d.r.w + dx, 0.05, 1 - d.r.x), h: clamp(d.r.h + dy, 0.05, 1 - d.r.y) };
+      // Resize keeps the band's shape, so the box is exactly what the clip shows.
+      const [top, bot] = bandAspects(aspect, layout.split);
+      const k = area.w / area.h / (d.key === "cam" ? top : bot); // h = w * k (normalized)
+      let w = Math.max((d.r.w + dx + (d.r.h + dy) / k) / 2, 0.05);
+      w = Math.min(w, 1 - d.r.x, (1 - d.r.y) / k);
+      r = { ...d.r, w, h: w * k };
     }
-    onChange({ ...layout, [d.key]: { x: round(r.x), y: round(r.y), w: round(r.w), h: round(r.h) } });
+    onChange({ ...layout, [d.key]: clampRect(r) });
   };
   const end = () => (drag.current = null);
   const box = (key: "cam" | "game", label: string, color: string) => {
