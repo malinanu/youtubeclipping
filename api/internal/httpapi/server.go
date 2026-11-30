@@ -108,6 +108,8 @@ func (s *Server) Router() *gin.Engine {
 	p.DELETE("/settings/cookies", s.deleteCookies)
 	p.GET("/postiz/integrations", s.postizIntegrations)
 	p.POST("/videos/:id/publish-all", s.withUUID(s.publishAll))
+	p.PUT("/videos/:id/layout", s.withUUID(s.setVideoLayout))
+	p.POST("/videos/:id/detect-facecam", s.withUUID(s.detectFacecam))
 	p.GET("/videos/:id/publications", s.withUUID(s.videoPublications))
 	return r
 }
@@ -434,6 +436,9 @@ func (s *Server) createClip(c *gin.Context) {
 		st, _ := s.Store.GetSettings(ctx)
 		in.Meta = tasks.Resolve(s.Cfg, st).ShortsDefaults
 	}
+	if in.Layout == nil {
+		in.Layout = v.DefaultLayout()
+	}
 	if err := validateClip(&in, v.DurationMs); err != nil {
 		bad(c, err.Error())
 		return
@@ -474,7 +479,7 @@ func (s *Server) updateClip(c *gin.Context) {
 	}
 	in := store.ClipInput{StartMs: cur.StartMs, EndMs: cur.EndMs, Title: cur.Title, Description: cur.Description,
 		Aspect: cur.Aspect, CropX: cur.CropX, CaptionsEnabled: cur.CaptionsEnabled, CaptionStyleID: cur.CaptionStyleID,
-		WordOverrides: cur.WordOverrides, Meta: cur.Meta}
+		WordOverrides: cur.WordOverrides, Meta: cur.Meta, Layout: &cur.Layout}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		bad(c, "invalid body")
 		return
@@ -944,6 +949,74 @@ func (s *Server) publishAll(c *gin.Context) {
 		out = append(out, result{ClipID: cl.ID, Status: status, ScheduledAt: when})
 	}
 	c.JSON(202, gin.H{"results": out})
+}
+
+// setVideoLayout saves the default clip layout for a video (new clips start
+// with it) and, with applyToClips, applies it to every existing clip.
+func (s *Server) setVideoLayout(c *gin.Context) {
+	ctx := c.Request.Context()
+	v, err := s.Store.GetVideo(ctx, c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	var in struct {
+		Layout       media.ClipLayout `json:"layout"`
+		ApplyToClips bool             `json:"applyToClips"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		bad(c, "invalid body")
+		return
+	}
+	in.Layout.Normalize()
+	// The headline text is per clip; the video default only keeps whether it is on,
+	// so new clips fall back to their own title.
+	in.Layout.Headline.Text = ""
+	if err := s.Store.MergeVideoMeta(ctx, v.ID, map[string]any{"layout": in.Layout}); err != nil {
+		fail(c, err)
+		return
+	}
+	updated := 0
+	if in.ApplyToClips {
+		n, err := s.Store.SetVideoClipsLayout(ctx, v.ID, in.Layout)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		updated = n
+	}
+	c.JSON(200, gin.H{"layout": in.Layout, "updatedClips": updated})
+}
+
+// detectFacecam proposes a facecam rectangle from face detection on a few
+// frames of the editor preview (optionally limited to a clip's range).
+func (s *Server) detectFacecam(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
+	defer cancel()
+	v, err := s.Store.GetVideo(ctx, c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	var in struct {
+		StartMs int64 `json:"startMs"`
+		EndMs   int64 `json:"endMs"`
+	}
+	_ = c.ShouldBindJSON(&in)
+	src, ok := s.Layout.Abs(v.ProxyPath)
+	if !ok {
+		bad(c, "the editor preview of this video is missing")
+		return
+	}
+	rect, err := track.DetectFacecam(ctx, s.Cfg.TrackPython, src, in.StartMs, in.EndMs)
+	switch {
+	case errors.Is(err, track.ErrNoFace):
+		c.JSON(422, gin.H{"error": err.Error()})
+	case err != nil:
+		c.JSON(502, gin.H{"error": err.Error()})
+	default:
+		c.JSON(200, gin.H{"cam": rect})
+	}
 }
 
 func (s *Server) videoPublications(c *gin.Context) {

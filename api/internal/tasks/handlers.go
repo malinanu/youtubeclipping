@@ -375,7 +375,8 @@ func (h *Handlers) Suggest(ctx context.Context, t *asynq.Task) error {
 			StartMs: int64(s.StartSec * 1000), EndMs: int64(s.EndSec * 1000),
 			Title: s.Title, Description: s.Hook, Aspect: "9:16", CropX: 0.5, CaptionsEnabled: true,
 			CaptionStyleID: styleID, Source: "ai", AIScore: float32(s.Score), AIReason: s.Reason,
-			Meta: AIClipMeta(eff.ShortsDefaults, s.Hashtags, s.Tags),
+			Meta:   AIClipMeta(eff.ShortsDefaults, s.Hashtags, s.Tags),
+			Layout: v.DefaultLayout(),
 		}); err != nil {
 			return err
 		}
@@ -475,7 +476,20 @@ func (h *Handlers) Render(ctx context.Context, t *asynq.Task) error {
 
 	w, hgt := ffmpeg.OutputSize(c.Aspect)
 	assPath := ""
-	if c.CaptionsEnabled && len(words) > 0 {
+	layout := c.Layout
+	stack := layout.IsStack() && c.Aspect != "16:9"
+	headline := ""
+	if stack && layout.Headline.Enabled {
+		headline = strings.TrimSpace(layout.Headline.Text)
+		if headline == "" {
+			headline = c.Title
+		}
+	}
+	captionWords := words
+	if !c.CaptionsEnabled {
+		captionWords = nil
+	}
+	if len(captionWords) > 0 || headline != "" {
 		var styleID string
 		if c.CaptionStyleID != nil {
 			styleID = *c.CaptionStyleID
@@ -489,7 +503,9 @@ func (h *Handlers) Render(ctx context.Context, t *asynq.Task) error {
 			raw = cs.Config
 		}
 		assPath = filepath.Join(work, "captions.ass")
-		if err := os.WriteFile(assPath, []byte(captions.BuildASS(words, captions.ParseStyle(raw), w, hgt)), 0o644); err != nil {
+		ass := captions.BuildASSWith(captionWords, captions.ParseStyle(raw), w, hgt,
+			captions.Extras{Layout: &layout, Headline: headline, DurMs: c.EndMs - c.StartMs})
+		if err := os.WriteFile(assPath, []byte(ass), 0o644); err != nil {
 			return fail(err)
 		}
 	}
@@ -499,7 +515,9 @@ func (h *Handlers) Render(ctx context.Context, t *asynq.Task) error {
 	tmpOut := filepath.Join(work, "clip.mp4")
 	opts := ffmpeg.RenderOptions{StartSec: startSec, DurSec: durSec, Aspect: c.Aspect, CropX: float64(c.CropX),
 		ASSPath: assPath, FontsDir: h.Cfg.FontsDir, Output: tmpOut, Loudnorm: true}
-	if len(c.CropTrack) > 0 {
+	if stack {
+		opts.Layout = &layout
+	} else if len(c.CropTrack) > 0 {
 		opts.Track = trackKeys(c.CropTrack, c.StartMs, c.EndMs)
 		if p, ok := h.Layout.Abs(v.ProxyPath); ok {
 			if pr, err := h.FF.Probe(ctx, p); err == nil {

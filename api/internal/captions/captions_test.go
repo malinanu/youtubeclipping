@@ -90,3 +90,19 @@ func TestFontFamily(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+
+func TestBuildASSStackHeadline(t *testing.T) {
+	l := media.ClipLayout{Mode: "stack", Cam: media.Rect{W: 0.3, H: 0.3}, Game: media.Rect{W: 1, H: 1}, Split: 0.38}
+	l.Normalize()
+	words := []media.Word{{Start: 0, End: 400, Text: "never"}, {Start: 400, End: 900, Text: "help"}}
+	out := BuildASSWith(words, DefaultStyle(), 1080, 1920, Extras{Layout: &l, Headline: "Never Help NPCs", DurMs: 30000})
+	for _, want := range []string{"Style: Headline,", `Dialogue: 1,0:00:00.00,0:00:30.00,Headline,,0,0,0,,{\pos(540,730)}Never Help NPCs`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in\n%s", want, out)
+		}
+	}
+	// Single layout: no headline even if text is given.
+	if strings.Contains(BuildASSWith(words, DefaultStyle(), 1080, 1920, Extras{Headline: "x"}), "Headline") {
+		t.Fatal("headline only applies to stack layouts")
+	}
+}

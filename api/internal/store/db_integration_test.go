@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/malinanu/youtubeclipping/api/internal/db"
+	"github.com/malinanu/youtubeclipping/api/internal/media"
 	"github.com/malinanu/youtubeclipping/api/internal/store"
 )
 
@@ -82,6 +83,33 @@ func TestPublishFlowDB(t *testing.T) {
 			}
 		}
 	}
+	// Layout: clip default single, video default, apply to all clips (each keeps its headline text).
+	if a.Layout.Mode != "single" {
+		t.Fatalf("default layout %+v", a.Layout)
+	}
+	lay := media.ClipLayout{Mode: "stack", Cam: media.Rect{W: 0.3, H: 0.3}, Game: media.Rect{W: 1, H: 1}, Split: 0.4, Headline: media.Headline{Enabled: true}}
+	upd, err := st.UpdateClip(ctx, b.ID, store.ClipInput{StartMs: b.StartMs, EndMs: b.EndMs, Title: b.Title, Aspect: "9:16",
+		Meta: b.Meta, Layout: &media.ClipLayout{Mode: "stack", Headline: media.Headline{Enabled: true, Text: "Keep me"}}})
+	if err != nil || upd.Layout.Mode != "stack" || upd.Layout.Headline.Text != "Keep me" {
+		t.Fatalf("update layout %v %+v", err, upd.Layout)
+	}
+	if err := st.MergeVideoMeta(ctx, v.ID, map[string]any{"layout": lay}); err != nil {
+		t.Fatal(err)
+	}
+	vv, _ := st.GetVideo(ctx, v.ID)
+	if d := vv.DefaultLayout(); d == nil || d.Split != 0.4 || d.Mode != "stack" {
+		t.Fatalf("video default %+v", d)
+	}
+	n, err := st.SetVideoClipsLayout(ctx, v.ID, lay)
+	if err != nil || n != 2 {
+		t.Fatalf("apply %v %d", err, n)
+	}
+	ga, _ := st.GetClip(ctx, a.ID)
+	gb, _ := st.GetClip(ctx, b.ID)
+	if ga.Layout.Mode != "stack" || ga.Layout.Split != 0.4 || gb.Layout.Headline.Text != "Keep me" || !gb.Layout.Headline.Enabled || ga.Layout.Headline.Text != "" {
+		t.Fatalf("applied: a=%+v b=%+v", ga.Layout, gb.Layout)
+	}
+
 	set, _ := st.GetSettings(ctx)
 	set.PublishTargets = []store.PublishTarget{{IntegrationID: "yt", Identifier: "youtube", Name: "Ch"}}
 	set.PublishSpacingMin = 180

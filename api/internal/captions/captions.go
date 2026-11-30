@@ -134,8 +134,21 @@ func Group(words []media.Word, perLine int, maxChars int) [][]media.Word {
 	return groups
 }
 
+// Extras adds layout-aware placement and an optional headline to the ASS file.
+type Extras struct {
+	Layout   *media.ClipLayout // stack layout: captions sit in the gameplay band
+	Headline string            // drawn on the band boundary for the whole clip (stack only)
+	DurMs    int64             // clip length, for the headline's end time
+}
+
 // BuildASS renders an ASS subtitle file for a canvas of w×h.
 func BuildASS(words []media.Word, st Style, w, h int) string {
+	return BuildASSWith(words, st, w, h, Extras{})
+}
+
+// BuildASSWith is BuildASS with a clip layout and headline.
+// Mirrors web/components/CaptionPreview.tsx.
+func BuildASSWith(words []media.Word, st Style, w, h int, ex Extras) string {
 	// Sizes are authored for a 1080px-wide vertical canvas; square shares that width.
 	scale := float64(w) / 1080.0
 	if w > h { // landscape: size relative to the shorter edge
@@ -150,6 +163,21 @@ func BuildASS(words []media.Word, st Style, w, h int) string {
 	case "top":
 		align = 8
 	}
+	stack := ex.Layout.IsStack() && w < h
+	topH := 0
+	if stack {
+		// Keep captions inside the gameplay band, never over the facecam.
+		var bottomH int
+		topH, bottomH = media.StackHeights(h, ex.Layout.Split)
+		switch st.Position {
+		case "middle":
+			align, marginV = 2, bottomH/2
+		case "top":
+			align, marginV = 8, topH+int(float64(st.MarginV)*float64(bottomH)/1920.0)+int(140*scale)
+		default:
+			marginV = int(float64(st.MarginV) * float64(bottomH) / 1920.0 * 1.4)
+		}
+	}
 	family, bold := FontFamily(st.Font, st.Weight)
 	primary, secondary := assColor(st.Primary), assColor(st.Primary)
 	if st.Animation == "karaoke" {
@@ -161,9 +189,17 @@ func BuildASS(words []media.Word, st Style, w, h int) string {
 	b.WriteString("[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nYCbCr Matrix: TV.709\n")
 	fmt.Fprintf(&b, "PlayResX: %d\nPlayResY: %d\n\n", w, h)
 	b.WriteString("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-	fmt.Fprintf(&b, "Style: Default,%s,%d,%s,%s,%s,&H80000000,%d,0,0,0,100,100,0,0,1,%.1f,%.1f,%d,%d,%d,%d,1\n\n",
+	fmt.Fprintf(&b, "Style: Default,%s,%d,%s,%s,%s,&H80000000,%d,0,0,0,100,100,0,0,1,%.1f,%.1f,%d,%d,%d,%d,1\n",
 		family, fontSize, primary, secondary, assColor(st.Outline), bold, st.OutlineWidth*scale, st.Shadow*scale,
 		align, int(60*scale), int(60*scale), marginV)
+	headline := strings.TrimSpace(ex.Headline)
+	if stack && headline != "" {
+		hFamily, hBold := FontFamily(st.Font, 900)
+		fmt.Fprintf(&b, "Style: Headline,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,%d,0,0,0,100,100,0,0,1,%.1f,0,5,%d,%d,0,1\n\n",
+			hFamily, int(78*scale), hBold, 9*scale, int(70*scale), int(70*scale))
+	} else {
+		b.WriteString("\n")
+	}
 	b.WriteString("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
 
 	maxChars := 32
@@ -236,6 +272,16 @@ func BuildASS(words []media.Word, st Style, w, h int) string {
 			}
 			fmt.Fprintf(&b, "Dialogue: 0,%s,%s,Default,,0,0,0,,%s\n", assTime(gStart), assTime(gEnd), strings.Join(parts, " "))
 		}
+	}
+	if stack && headline != "" {
+		end := ex.DurMs
+		if end <= 0 && len(words) > 0 {
+			end = words[len(words)-1].End
+		}
+		if end <= 0 {
+			end = 60000
+		}
+		fmt.Fprintf(&b, "Dialogue: 1,%s,%s,Headline,,0,0,0,,{\\pos(%d,%d)}%s\n", assTime(0), assTime(end), w/2, topH, assEscape(headline))
 	}
 	return b.String()
 }

@@ -1,9 +1,9 @@
 "use client";
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import type { Aspect, StyleConfig, TrackBox, TrackPoint, Word } from "@/lib/api";
+import type { Aspect, ClipLayout, Rect, StyleConfig, TrackBox, TrackPoint, Word } from "@/lib/api";
 import { CaptionPreview, canvasSize } from "@/components/CaptionPreview";
-import { cropXForU, uAt } from "@/lib/framing";
+import { bandAspects, clampRect, cropXForU, uAt } from "@/lib/framing";
 
 export type PlayerHandle = {
   seek: (ms: number) => void;
@@ -13,6 +13,8 @@ export type PlayerHandle = {
   /** Plays [startMs, endMs) once and pauses at the end. */
   playRange: (startMs: number, endMs: number) => void;
   time: () => number;
+  /** The underlying <video>, for canvas previews. */
+  element: () => HTMLVideoElement | null;
 };
 
 type Props = {
@@ -26,6 +28,9 @@ type Props = {
     active: boolean; // playhead inside the clip
     /** When set, the frame follows this subject path instead of cropX. */
     track?: TrackPoint[];
+    /** Stack layout: show the facecam and gameplay boxes for editing instead of the crop frame. */
+    layout?: ClipLayout;
+    onLayout?: (l: ClipLayout) => void;
   } | null;
   /** Pick mode: the user drags a box around the subject on the current frame. */
   pick?: { onBox: (box: TrackBox, atMs: number) => void; onCancel: () => void } | null;
@@ -58,6 +63,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
       void v.play();
     },
     time: () => (video.current?.currentTime || 0) * 1000,
+    element: () => video.current,
   }));
 
   // Smooth time updates via rAF while playing (timeupdate is only ~4Hz).
@@ -105,8 +111,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
   const offY = (size.h - dispH) / 2;
 
   const tracked = !!overlay?.track?.length;
+  const stackLayout = overlay?.layout?.mode === "stack" && overlay.aspect !== "16:9" ? overlay.layout : null;
   let crop: { x: number; y: number; w: number; h: number } | null = null;
-  if (overlay && scale > 0) {
+  if (overlay && scale > 0 && !stackLayout) {
     const [cw, ch] = canvasSize(overlay.aspect);
     const target = cw / ch;
     const src = size.vw / size.vh;
@@ -197,6 +204,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
           )}
         </div>
       )}
+      {stackLayout && scale > 0 && overlay?.onLayout && (
+        <StackBoxes layout={stackLayout} aspect={overlay.aspect} area={{ x: offX, y: offY, w: dispW, h: dispH }} onChange={overlay.onLayout} />
+      )}
       {pick && (
         <div
           className="absolute inset-0 z-10 cursor-crosshair"
@@ -231,3 +241,82 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player({ src, onT
     </div>
   );
 });
+
+/** Two draggable, resizable boxes (facecam, gameplay) over the displayed video. */
+function StackBoxes({
+  layout,
+  aspect,
+  area,
+  onChange,
+}: {
+  layout: ClipLayout;
+  aspect: Aspect;
+  area: { x: number; y: number; w: number; h: number };
+  onChange: (l: ClipLayout) => void;
+}) {
+  const drag = useRef<{ key: "cam" | "game"; mode: "move" | "resize"; x: number; y: number; r: Rect } | null>(null);
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const start = (key: "cam" | "game", mode: "move" | "resize") => (e: React.PointerEvent) => {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    drag.current = { key, mode, x: e.clientX, y: e.clientY, r: layout[key] };
+  };
+  const move = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = (e.clientX - d.x) / area.w;
+    const dy = (e.clientY - d.y) / area.h;
+    let r: Rect;
+    if (d.mode === "move") {
+      r = { ...d.r, x: clamp(d.r.x + dx, 0, 1 - d.r.w), y: clamp(d.r.y + dy, 0, 1 - d.r.h) };
+    } else {
+      // Resize keeps the band's shape, so the box is exactly what the clip shows.
+      const [top, bot] = bandAspects(aspect, layout.split);
+      const k = area.w / area.h / (d.key === "cam" ? top : bot); // h = w * k (normalized)
+      let w = Math.max((d.r.w + dx + (d.r.h + dy) / k) / 2, 0.05);
+      w = Math.min(w, 1 - d.r.x, (1 - d.r.y) / k);
+      r = { ...d.r, w, h: w * k };
+    }
+    onChange({ ...layout, [d.key]: clampRect(r) });
+  };
+  const end = () => (drag.current = null);
+  const box = (key: "cam" | "game", label: string, color: string) => {
+    const r = layout[key];
+    return (
+      <div
+        key={key}
+        className="absolute cursor-move"
+        style={{
+          left: area.x + r.x * area.w,
+          top: area.y + r.y * area.h,
+          width: r.w * area.w,
+          height: r.h * area.h,
+          border: `2px solid ${color}`,
+          background: `${color}14`,
+        }}
+        onPointerDown={start(key, "move")}
+        onPointerMove={move}
+        onPointerUp={end}
+        title={`Drag to move the ${label.toLowerCase()} area; drag the corner to resize`}
+      >
+        <span className="absolute left-0 top-0 rounded-br px-1.5 py-0.5 text-[11px] font-semibold text-black" style={{ background: color }}>
+          {label}
+        </span>
+        <span
+          className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border-2 border-black"
+          style={{ background: color }}
+          onPointerDown={start(key, "resize")}
+          onPointerMove={move}
+          onPointerUp={end}
+          aria-label={`Resize ${label}`}
+        />
+      </div>
+    );
+  };
+  return (
+    <>
+      {box("game", "Gameplay", "#a78bfa")}
+      {box("cam", "Facecam", "#22d3ee")}
+    </>
+  );
+}

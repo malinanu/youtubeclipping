@@ -122,3 +122,38 @@ func TestRunTracksMovingSquare(t *testing.T) {
 		t.Fatalf("camera should follow the square right, got %v", u)
 	}
 }
+
+func TestFacecamRect(t *testing.T) {
+	if _, err := FacecamRect(nil, 1280, 720); err != ErrNoFace {
+		t.Fatal("no faces")
+	}
+	// Face around (180,110) 80x80 in the top-left of a 1280x720 frame, with one outlier.
+	r, err := FacecamRect([][4]int{{140, 70, 80, 80}, {142, 72, 78, 78}, {900, 500, 40, 40}}, 1280, 720)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.X < 0 || r.X > 0.1 || r.Y < 0 || r.Y > 0.1 || r.W < 0.12 || r.W > 0.22 || r.X+r.W > 1 || r.Y+r.H > 1 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestDetectFacecamNoFace(t *testing.T) {
+	py := os.Getenv("TRACK_TEST_PYTHON")
+	if py == "" {
+		py = "python3"
+	}
+	if exec.Command(py, "-c", "import cv2").Run() != nil {
+		t.Skip("python with cv2 not available")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	video := filepath.Join(t.TempDir(), "plain.mp4")
+	if out, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+		"testsrc2=s=640x360:r=10:d=4", "-c:v", "libx264", "-preset", "ultrafast", video).CombinedOutput(); err != nil {
+		t.Fatalf("gen: %v %s", err, out)
+	}
+	if _, err := DetectFacecam(context.Background(), py, video, 0, 0); err != ErrNoFace {
+		t.Fatalf("want ErrNoFace, got %v", err)
+	}
+}
