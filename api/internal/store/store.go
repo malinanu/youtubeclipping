@@ -293,18 +293,20 @@ type Clip struct {
 	CropTrack []media.TrackPoint `json:"cropTrack"`
 	// Meta holds the YouTube Shorts upload details.
 	Meta ClipMeta `json:"meta"`
+	// Layout is single (cover crop) or stack (facecam over gameplay).
+	Layout media.ClipLayout `json:"layout"`
 }
 
 const clipCols = `id, video_id, start_ms, end_ms, title, description, aspect, crop_x, captions_enabled,
 	caption_style_id, word_overrides, source, ai_score, ai_reason, status, progress, error,
-	output_path, srt_path, thumb_path, rendered_at, created_at, updated_at, crop_track, meta`
+	output_path, srt_path, thumb_path, rendered_at, created_at, updated_at, crop_track, meta, layout`
 
 func scanClip(r pgx.Row) (*Clip, error) {
 	var c Clip
-	var wo, ct, meta []byte
+	var wo, ct, meta, layout []byte
 	err := r.Scan(&c.ID, &c.VideoID, &c.StartMs, &c.EndMs, &c.Title, &c.Description, &c.Aspect, &c.CropX,
 		&c.CaptionsEnabled, &c.CaptionStyleID, &wo, &c.Source, &c.AIScore, &c.AIReason, &c.Status, &c.Progress,
-		&c.Error, &c.OutputPath, &c.SRTPath, &c.ThumbPath, &c.RenderedAt, &c.CreatedAt, &c.UpdatedAt, &ct, &meta)
+		&c.Error, &c.OutputPath, &c.SRTPath, &c.ThumbPath, &c.RenderedAt, &c.CreatedAt, &c.UpdatedAt, &ct, &meta, &layout)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -338,24 +340,29 @@ func scanClip(r pgx.Row) (*Clip, error) {
 	if c.Meta.Category == "" {
 		c.Meta.Category = "20"
 	}
+	if len(layout) > 0 {
+		_ = json.Unmarshal(layout, &c.Layout)
+	}
+	c.Layout.Normalize()
 	c.HasOutput = c.OutputPath != ""
 	return &c, nil
 }
 
 type ClipInput struct {
-	StartMs         int64        `json:"startMs"`
-	EndMs           int64        `json:"endMs"`
-	Title           string       `json:"title"`
-	Description     string       `json:"description"`
-	Aspect          string       `json:"aspect"`
-	CropX           float32      `json:"cropX"`
-	CaptionsEnabled bool         `json:"captionsEnabled"`
-	CaptionStyleID  *string      `json:"captionStyleId"`
-	WordOverrides   []media.Word `json:"wordOverrides"`
-	Meta            ClipMeta     `json:"meta"`
-	Source          string       `json:"-"`
-	AIScore         float32      `json:"-"`
-	AIReason        string       `json:"-"`
+	StartMs         int64             `json:"startMs"`
+	EndMs           int64             `json:"endMs"`
+	Title           string            `json:"title"`
+	Description     string            `json:"description"`
+	Aspect          string            `json:"aspect"`
+	CropX           float32           `json:"cropX"`
+	CaptionsEnabled bool              `json:"captionsEnabled"`
+	CaptionStyleID  *string           `json:"captionStyleId"`
+	WordOverrides   []media.Word      `json:"wordOverrides"`
+	Meta            ClipMeta          `json:"meta"`
+	Layout          *media.ClipLayout `json:"layout"`
+	Source          string            `json:"-"`
+	AIScore         float32           `json:"-"`
+	AIReason        string            `json:"-"`
 }
 
 func (s *Store) CreateClip(ctx context.Context, videoID string, in ClipInput) (*Clip, error) {
@@ -364,21 +371,23 @@ func (s *Store) CreateClip(ctx context.Context, videoID string, in ClipInput) (*
 		in.Source = "manual"
 	}
 	meta, _ := json.Marshal(in.Meta)
+	layout := layoutJSON(in.Layout)
 	return scanClip(s.DB.QueryRow(ctx, `INSERT INTO clips (video_id, start_ms, end_ms, title, description, aspect,
-		crop_x, captions_enabled, caption_style_id, word_overrides, source, ai_score, ai_reason, meta)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING `+clipCols,
+		crop_x, captions_enabled, caption_style_id, word_overrides, source, ai_score, ai_reason, meta, layout)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING `+clipCols,
 		videoID, in.StartMs, in.EndMs, in.Title, in.Description, in.Aspect, in.CropX, in.CaptionsEnabled,
-		in.CaptionStyleID, wo, in.Source, in.AIScore, in.AIReason, meta))
+		in.CaptionStyleID, wo, in.Source, in.AIScore, in.AIReason, meta, layout))
 }
 
 func (s *Store) UpdateClip(ctx context.Context, id string, in ClipInput) (*Clip, error) {
 	wo, _ := json.Marshal(nonNilWords(in.WordOverrides))
 	meta, _ := json.Marshal(in.Meta)
+	layout := layoutJSON(in.Layout)
 	return scanClip(s.DB.QueryRow(ctx, `UPDATE clips SET start_ms=$2, end_ms=$3, title=$4, description=$5,
-		aspect=$6, crop_x=$7, captions_enabled=$8, caption_style_id=$9, word_overrides=$10, meta=$11, updated_at=now()
-		WHERE id=$1 RETURNING `+clipCols,
+		aspect=$6, crop_x=$7, captions_enabled=$8, caption_style_id=$9, word_overrides=$10, meta=$11, layout=$12,
+		updated_at=now() WHERE id=$1 RETURNING `+clipCols,
 		id, in.StartMs, in.EndMs, in.Title, in.Description, in.Aspect, in.CropX, in.CaptionsEnabled,
-		in.CaptionStyleID, wo, meta))
+		in.CaptionStyleID, wo, meta, layout))
 }
 
 func (s *Store) GetClip(ctx context.Context, id string) (*Clip, error) {
@@ -435,6 +444,39 @@ func (s *Store) SetClipTrack(ctx context.Context, id string, pts []media.TrackPo
 		return ErrNotFound
 	}
 	return err
+}
+
+func layoutJSON(l *media.ClipLayout) []byte {
+	v := media.ClipLayout{Mode: "single"}
+	if l != nil {
+		v = *l
+	}
+	v.Normalize()
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// SetVideoClipsLayout applies one layout to every clip of a video. Each clip
+// keeps its own headline text.
+func (s *Store) SetVideoClipsLayout(ctx context.Context, videoID string, l media.ClipLayout) (int, error) {
+	l.Normalize()
+	b, _ := json.Marshal(l)
+	tag, err := s.DB.Exec(ctx, `UPDATE clips SET layout = $2::jsonb ||
+		jsonb_build_object('headline', jsonb_build_object('enabled', ($2::jsonb #> '{headline,enabled}'),
+			'text', COALESCE(layout #>> '{headline,text}', ''))), updated_at=now() WHERE video_id=$1`, videoID, b)
+	return int(tag.RowsAffected()), err
+}
+
+// DefaultLayout returns the layout saved as this video's default, if any.
+func (v *Video) DefaultLayout() *media.ClipLayout {
+	var m struct {
+		Layout *media.ClipLayout `json:"layout"`
+	}
+	if json.Unmarshal(v.Meta, &m) != nil || m.Layout == nil {
+		return nil
+	}
+	m.Layout.Normalize()
+	return m.Layout
 }
 
 func nonNilWords(w []media.Word) []media.Word {

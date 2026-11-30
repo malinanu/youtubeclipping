@@ -24,6 +24,7 @@ export type Video = {
     chapters?: { start_time: number; end_time: number; title: string }[];
     webpageUrl?: string;
     upload?: { filename: string; size: number; ext: string };
+    layout?: ClipLayout;
   };
 };
 
@@ -56,7 +57,12 @@ export type Clip = {
   cropTrack: TrackPoint[];
   /** YouTube Shorts upload details (title/description live on the clip). */
   meta: ClipMeta;
+  layout: ClipLayout;
 };
+
+export type Rect = { x: number; y: number; w: number; h: number };
+/** single = one cover crop; stack = facecam (cam) on top of gameplay (game). Mirrors media.ClipLayout. */
+export type ClipLayout = { mode: "single" | "stack"; cam: Rect; game: Rect; split: number; headline: { enabled: boolean; text: string } };
 
 export type Visibility = "public" | "unlisted" | "private";
 export type ClipMeta = { hashtags: string[]; tags: string[]; visibility: Visibility; category: string; madeForKids: boolean };
@@ -237,6 +243,9 @@ export const api = {
   postizTest: (url: string, key: string) => request<{ ok: boolean; error?: string; integrations?: Integration[] }>("POST", "/settings/postiz-test", { url, key }),
   publishAll: (videoId: string, body: { clipIds: string[]; targets: { integrationId: string; identifier: string }[]; startAt: string | null; spacingMin: number; draft: boolean }) =>
     request<{ results: PublishResult[] }>("POST", `/videos/${videoId}/publish-all`, body),
+  setVideoLayout: (videoId: string, layout: ClipLayout, applyToClips: boolean) =>
+    request<{ layout: ClipLayout; updatedClips: number }>("PUT", `/videos/${videoId}/layout`, { layout, applyToClips }),
+  detectFacecam: (videoId: string, startMs: number, endMs: number) => request<{ cam: Rect }>("POST", `/videos/${videoId}/detect-facecam`, { startMs, endMs }),
   videoPublications: (videoId: string) => request<PublishState[]>("GET", `/videos/${videoId}/publications`),
   publications: (clipId: string) => request<Publication[]>("GET", `/clips/${clipId}/publications`),
   publish: (

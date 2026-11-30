@@ -53,6 +53,15 @@ type RenderOptions struct {
 	// SrcW/SrcH give the source aspect needed to place the crop.
 	Track      []TrackKey
 	SrcW, SrcH int
+
+	// Layout, when it is a stack layout, composes the cam region over the
+	// game region instead of one cover crop (vertical/square outputs only).
+	Layout *media.ClipLayout
+}
+
+// stacked reports whether this render uses the facecam-over-gameplay layout.
+func (o RenderOptions) stacked() bool {
+	return o.Layout.IsStack() && o.Aspect != "16:9"
 }
 
 // TrackKey is one point of a subject path in clip time.
@@ -103,6 +112,32 @@ func VideoFilter(o RenderOptions) string {
 	}
 	parts = append(parts, "format=yuv420p")
 	return strings.Join(parts, ",")
+}
+
+// StackFilter builds the filtergraph for the stack layout: the cam region
+// cover-scaled into the top band, the game region into the bottom band,
+// stacked, then captions. Output label: [v].
+func StackFilter(o RenderOptions) string {
+	w, h := OutputSize(o.Aspect)
+	top, bottom := media.StackHeights(h, o.Layout.Split)
+	band := func(in string, r media.Rect, bh int, out string) string {
+		return fmt.Sprintf("[%s]crop=w=iw*%.4f:h=ih*%.4f:x=iw*%.4f:y=ih*%.4f,"+
+			"scale=w=%d:h=%d:force_original_aspect_ratio=increase:flags=lanczos,crop=w=%d:h=%d,setsar=1[%s]",
+			in, r.W, r.H, r.X, r.Y, w, bh, w, bh, out)
+	}
+	tail := ""
+	if o.ASSPath != "" {
+		tail = ",subtitles=filename=" + filterEscape(o.ASSPath)
+		if o.FontsDir != "" {
+			tail += ":fontsdir=" + filterEscape(o.FontsDir)
+		}
+	}
+	return strings.Join([]string{
+		"[0:v]split=2[cam][game]",
+		band("cam", o.Layout.Cam, top, "top"),
+		band("game", o.Layout.Game, bottom, "bot"),
+		"[top][bot]vstack=inputs=2" + tail + ",format=yuv420p[v]",
+	}, ";")
 }
 
 // cropXExpr returns the crop focus: a constant, or for a tracked subject a
@@ -165,13 +200,19 @@ func (r *Runner) RenderArgs(o RenderOptions) []string {
 		}
 		args = append(args, "-t", ff(o.DurSec), "-i", in.Path)
 	}
-	args = append(args, "-map", "0:v:0")
+	if o.stacked() {
+		args = append(args, "-filter_complex", StackFilter(o), "-map", "[v]")
+	} else {
+		args = append(args, "-map", "0:v:0")
+	}
 	if len(o.Inputs) > 1 {
 		args = append(args, "-map", "1:a:0?")
 	} else {
 		args = append(args, "-map", "0:a:0?")
 	}
-	args = append(args, "-vf", VideoFilter(o))
+	if !o.stacked() {
+		args = append(args, "-vf", VideoFilter(o))
+	}
 	if o.Loudnorm {
 		args = append(args, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11")
 	}

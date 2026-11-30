@@ -1,4 +1,4 @@
-import type { TrackPoint } from "@/lib/api";
+import type { ClipLayout, TrackPoint } from "@/lib/api";
 
 // Mirrors api/internal/media (CropWidthFraction, CropXForU, TrackU).
 
@@ -27,3 +27,17 @@ export function uAt(pts: TrackPoint[], ms: number): number {
   }
   return pts[pts.length - 1].u;
 }
+
+// Mirrors media.StackHeights / DefaultClipLayout.
+
+/** Top (cam) and bottom (game) band heights of a stack layout; top is even. */
+export function stackHeights(outH: number, split: number): [number, number] {
+  const top = Math.round((outH * split) / 2) * 2;
+  return [top, outH - top];
+}
+
+export function defaultStackLayout(): ClipLayout {
+  return { mode: "stack", cam: { x: 0, y: 0, w: 0.28, h: 0.36 }, game: { x: 0, y: 0, w: 1, h: 1 }, split: 0.38, headline: { enabled: true, text: "" } };
+}
+
+export const isStack = (l?: ClipLayout | null) => l?.mode === "stack";

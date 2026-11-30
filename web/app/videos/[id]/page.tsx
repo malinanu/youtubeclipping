@@ -41,6 +41,7 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
     [id],
   );
   const player = useRef<PlayerHandle>(null);
+  const getVideoEl = useCallback(() => player.current?.element() ?? null, []);
 
   // Take a fresh server copy of a clip's tracking path without touching unsaved edits.
   const applyTrack = useCallback((c: Clip) => {
@@ -366,6 +367,8 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                       captions: draft.captionsEnabled && activeStyle ? { words: captionWords, style: activeStyle } : null,
                       active: t >= draft.startMs && t <= draft.endMs,
                       track: draft.cropTrack,
+                      layout: draft.layout,
+                      onLayout: (l) => setDraft((d) => (d ? { ...d, layout: l } : d)),
                     }
                   : null
               }
@@ -534,6 +537,20 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                         setTracks((ts) => ({ ...ts, [selectedClip.id]: { status: "idle" } }));
                       })
                       .catch((e) => setError((e as Error).message));
+                  }}
+                  stack={{
+                    videoId: id,
+                    defaultLayout: video.meta?.layout,
+                    getVideo: getVideoEl,
+                    t,
+                    captions: draft.captionsEnabled && activeStyle ? { words: captionWords, style: activeStyle } : null,
+                    onDefaultSaved: (l, all) => {
+                      setVideo((v) => (v ? { ...v, meta: { ...v.meta, layout: l } } : v));
+                      if (all) {
+                        loadClips();
+                        setDraft((d) => (d ? { ...d, layout: { ...l, headline: { ...l.headline, text: d.layout.headline.text } } } : d));
+                      }
+                    },
                   }}
                 />
               </div>
