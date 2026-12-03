@@ -86,10 +86,12 @@ type gResponse struct {
 
 func (g *geminiCompleter) complete(ctx context.Context, system, user string) (string, error) {
 	text, err := g.completeModel(ctx, g.model, system, user)
-	// The chosen model stays overloaded after all retries: try the default
+	// The chosen model is overloaded or quota-exhausted: try the default
 	// (usually the lighter, higher-capacity) model once for this request.
 	var apierr *APIError
-	if errors.As(err, &apierr) && apierr.StatusCode == http.StatusServiceUnavailable && g.model != DefaultGeminiModel {
+	if errors.As(err, &apierr) &&
+		(apierr.StatusCode == http.StatusServiceUnavailable || apierr.StatusCode == http.StatusTooManyRequests) &&
+		g.model != DefaultGeminiModel {
 		text, err = g.completeModel(ctx, DefaultGeminiModel, system, user)
 	}
 	return text, err
@@ -163,6 +165,9 @@ func (g *geminiCompleter) call(ctx context.Context, model, system, user string, 
 					Body: fmt.Sprintf("model %q not found for this API key; choose a model in Settings → Gemini model", model)}
 			}
 			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+				if resp.StatusCode == http.StatusTooManyRequests && isDailyQuotaError(string(data)) {
+					return "", lastErr
+				}
 				retryAfter = 0
 				if sec, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && sec > 0 {
 					retryAfter = time.Duration(sec) * time.Second
@@ -205,6 +210,13 @@ func parseGemini(data []byte) (string, error) {
 		return "", errors.New("gemini: response had no text")
 	}
 	return text.String(), nil
+}
+
+func isDailyQuotaError(body string) bool {
+	low := strings.ToLower(body)
+	return strings.Contains(low, "per day") ||
+		strings.Contains(low, "per_day") ||
+		strings.Contains(low, "free_tier_requests")
 }
 
 func trunc(s string, n int) string {

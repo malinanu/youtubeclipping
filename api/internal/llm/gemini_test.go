@@ -257,3 +257,30 @@ func TestGenerateMetaGemini(t *testing.T) {
 		t.Fatalf("missing key: %v", err)
 	}
 }
+
+func TestGeminiDailyQuotaFallback(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "gemini-3.6-flash") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"code":429,"message":"Generate content requests per day limit exceeded on Free Tier."}}`)
+			return
+		}
+		_, _ = io.WriteString(w, geminiOK)
+	}))
+	defer srv.Close()
+
+	g := newGemini(Options{APIKey: "k", Model: "gemini-3.6-flash", BaseURL: srv.URL})
+	g.retryWait = time.Hour // verify daily quota does not sleep through backoff before falling back
+	txt, err := g.complete(context.Background(), "s", "u")
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got %v", err)
+	}
+	if !strings.Contains(txt, `"clips"`) {
+		t.Fatalf("unexpected response: %q", txt)
+	}
+	if len(paths) != 2 || !strings.Contains(paths[0], "gemini-3.6-flash") || !strings.Contains(paths[1], DefaultGeminiModel) {
+		t.Fatalf("unexpected model call sequence: %v", paths)
+	}
+}
