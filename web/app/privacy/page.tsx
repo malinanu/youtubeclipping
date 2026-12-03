@@ -5,6 +5,12 @@ import { LEGAL_CONTACT_EMAIL, LegalPage } from "@/components/LegalPage";
 export const metadata: Metadata = {
   title: "Privacy Policy — ClipForge",
   description: "Privacy Policy for ClipForge and connected social publishing integrations.",
+  openGraph: {
+    title: "Privacy Policy — ClipForge",
+    description: "Privacy Policy for ClipForge and connected social publishing integrations.",
+    type: "website",
+    url: "/privacy",
+  },
 };
 
 export default function PrivacyPolicyPage() {

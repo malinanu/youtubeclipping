@@ -4,6 +4,12 @@ import { LEGAL_CONTACT_EMAIL, LegalPage } from "@/components/LegalPage";
 export const metadata: Metadata = {
   title: "User Data Deletion — ClipForge",
   description: "Instructions for revoking access and deleting your data from ClipForge.",
+  openGraph: {
+    title: "User Data Deletion — ClipForge",
+    description: "Instructions for revoking access and deleting your data from ClipForge.",
+    type: "website",
+    url: "/data-deletion",
+  },
 };
 
 export default function DataDeletionPage() {

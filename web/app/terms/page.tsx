@@ -5,6 +5,12 @@ import { LEGAL_CONTACT_EMAIL, LegalPage } from "@/components/LegalPage";
 export const metadata: Metadata = {
   title: "Terms of Service — ClipForge",
   description: "Terms of Service for ClipForge and connected social publishing integrations.",
+  openGraph: {
+    title: "Terms of Service — ClipForge",
+    description: "Terms of Service for ClipForge and connected social publishing integrations.",
+    type: "website",
+    url: "/terms",
+  },
 };
 
 export default function TermsOfServicePage() {

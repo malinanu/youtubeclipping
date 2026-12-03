@@ -58,6 +58,8 @@ func (s *Server) Router() *gin.Engine {
 	api := r.Group("/api")
 	api.POST("/auth/login", s.login)
 	api.POST("/auth/logout", s.logout)
+	api.GET("/meta/data-deletion", s.metaDataDeletion)
+	api.POST("/meta/data-deletion", s.metaDataDeletion)
 
 	p := api.Group("", s.Auth.Middleware())
 	p.GET("/auth/me", func(c *gin.Context) { c.JSON(200, gin.H{"email": s.Cfg.AdminEmail}) })
