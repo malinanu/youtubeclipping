@@ -630,7 +630,7 @@ func rfc5987(s string) string {
 // generateMeta drafts title, description, hashtags and tags with the AI
 // provider. Nothing is saved: the editor reviews and saves.
 func (s *Server) generateMeta(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Minute)
 	defer cancel()
 	cl, err := s.Store.GetClip(ctx, c.Param("id"))
 	if err != nil {
@@ -673,6 +673,10 @@ func (s *Server) generateMeta(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, llm.ErrNoAPIKey) {
 			bad(c, "Add a Gemini or Anthropic API key in Settings to write details with AI")
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			c.JSON(504, gin.H{"error": "AI took too long to respond (timeout) — try again or switch to a faster model in Settings"})
 			return
 		}
 		c.JSON(502, gin.H{"error": err.Error()})

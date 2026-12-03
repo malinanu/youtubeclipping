@@ -133,6 +133,9 @@ func (g *geminiCompleter) call(ctx context.Context, model, system, user string, 
 			}
 			select {
 			case <-ctx.Done():
+				if lastErr != nil {
+					return "", lastErr
+				}
 				return "", ctx.Err()
 			case <-time.After(wait):
 			}
