@@ -168,7 +168,11 @@ services:
     user: "0:0" # write to the named volume regardless of its ownership
     entrypoint: ["temporal"]
     command: ["server", "start-dev", "--ip", "0.0.0.0", "--port", "7233", "--headless",
-              "--db-filename", "/data/temporal.db", "--namespace", "default", "--log-level", "warn"]
+              "--db-filename", "/data/temporal.db",
+              "--sqlite-pragma", "journal_mode=WAL",
+              "--sqlite-pragma", "synchronous=NORMAL",
+              "--sqlite-pragma", "busy_timeout=5000",
+              "--namespace", "default", "--log-level", "warn"]
     volumes:
       - temporal-data:/data
     healthcheck:
