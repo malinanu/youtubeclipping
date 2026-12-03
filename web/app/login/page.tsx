@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { api } from "@/lib/api";
 
@@ -54,6 +55,17 @@ export default function LoginPage() {
         <button className="btn-primary w-full justify-center" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
+        <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 pt-1 text-xs text-muted">
+          <Link href="/privacy" className="hover:text-[#e7e9ef]">
+            Privacy Policy
+          </Link>
+          <Link href="/terms" className="hover:text-[#e7e9ef]">
+            Terms of Service
+          </Link>
+          <Link href="/data-deletion" className="hover:text-[#e7e9ef]">
+            Data Deletion
+          </Link>
+        </div>
       </form>
     </div>
   );
