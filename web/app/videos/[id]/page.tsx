@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, Plus, RotateCcw, Send, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Loader2, Plus, RotateCcw, Send, Sparkles, Trash2, X } from "lucide-react";
 import { PublishAllDialog } from "@/components/PublishAllDialog";
 import { Shell, ProgressBar, StatusBadge } from "@/components/Shell";
 import { Player, type PlayerHandle } from "@/components/editor/Player";
@@ -12,6 +12,15 @@ import { detailsReady } from "@/components/editor/ClipDetailsTab";
 import { api, type CaptionStyle, type Clip, type PublishState, type TrackState, type Transcript, type Video } from "@/lib/api";
 import { usePoll, useServerEvents } from "@/lib/events";
 import { cn, fmtTime, needsCookies } from "@/lib/util";
+
+const SUGGEST_PRESETS = [
+  { label: "Funny moments", prompt: "Find funny, entertaining, or laugh-out-loud moments" },
+  { label: "Strongest hooks", prompt: "Find clips with strong opening hooks that grab attention in the first 3 seconds" },
+  { label: "Key insights", prompt: "Find the most insightful, informative, or actionable takeaways" },
+  { label: "Hot takes", prompt: "Find bold opinions, debates, or surprising hot takes" },
+  { label: "High energy", prompt: "Find high-energy, exciting, or intense reaction moments" },
+  { label: "Storytelling", prompt: "Find self-contained stories or memorable anecdotes" },
+] as const;
 
 export default function VideoPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -230,23 +239,25 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
     }
   }
 
-  // Keyboard: space play/pause, I/O mark in/out, ←/→ seek, Enter create clip from marks.
+  // Keyboard: space play/pause, I/O mark in/out, [/] trim active clip to playhead, ←/→ seek.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement).tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement).isContentEditable) return;
-      const now = player.current?.time() ?? 0;
+      const now = Math.round(player.current?.time() ?? 0);
       if (e.key === " ") {
         e.preventDefault();
         player.current?.toggle();
-      } else if (e.key === "i" || e.key === "I") setMarkIn(Math.round(now));
-      else if (e.key === "o" || e.key === "O") setMarkOut(Math.round(now));
+      } else if (e.key === "i" || e.key === "I") setMarkIn(now);
+      else if (e.key === "o" || e.key === "O") setMarkOut(now);
+      else if (e.key === "[" && draft) setDraft((d) => (d ? { ...d, startMs: Math.min(now, d.endMs - 500) } : d));
+      else if (e.key === "]" && draft) setDraft((d) => (d ? { ...d, endMs: Math.max(now, d.startMs + 500) } : d));
       else if (e.key === "ArrowLeft") seek(now - (e.shiftKey ? 100 : 2000));
       else if (e.key === "ArrowRight") seek(now + (e.shiftKey ? 100 : 2000));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [seek]);
+  }, [seek, draft]);
 
   if (error && !video) return <Shell>{error}</Shell>;
   if (!video) return <Shell>Loading…</Shell>;
@@ -411,11 +422,61 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
 
           {draft && (
             <div className="card space-y-2 p-3">
-              <div className="flex items-center justify-between text-xs text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
                 <span>Trim “{draft.title || "Untitled"}” — drag the handles</span>
-                <span className="font-mono">
-                  {fmtTime(draft.startMs, true)} → {fmtTime(draft.endMs, true)}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="rounded border border-line bg-panel2 px-1.5 py-0.5 hover:text-white"
+                    onClick={() => setDraft({ ...draft, startMs: Math.max(0, draft.startMs - 500) })}
+                    title="Move start -0.5s"
+                  >
+                    In -0.5s
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-line bg-panel2 px-1.5 py-0.5 hover:text-white"
+                    onClick={() => setDraft({ ...draft, startMs: Math.min(draft.endMs - 500, draft.startMs + 500) })}
+                    title="Move start +0.5s"
+                  >
+                    +0.5s
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-line bg-panel2 px-1.5 py-0.5 hover:text-white"
+                    onClick={() => setDraft({ ...draft, startMs: Math.min(Math.round(t), draft.endMs - 500) })}
+                    title="Set Start to current playhead ["
+                  >
+                    In = Playhead [
+                  </button>
+                  <span className="px-1 font-mono text-[#e7e9ef]">
+                    {fmtTime(draft.startMs, true)} → {fmtTime(draft.endMs, true)}
+                  </span>
+                  <button
+                    type="button"
+                    className="rounded border border-line bg-panel2 px-1.5 py-0.5 hover:text-white"
+                    onClick={() => setDraft({ ...draft, endMs: Math.max(Math.round(t), draft.startMs + 500) })}
+                    title="Set End to current playhead ]"
+                  >
+                    Out = Playhead ]
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-line bg-panel2 px-1.5 py-0.5 hover:text-white"
+                    onClick={() => setDraft({ ...draft, endMs: Math.max(draft.startMs + 500, draft.endMs - 500) })}
+                    title="Move end -0.5s"
+                  >
+                    -0.5s
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-line bg-panel2 px-1.5 py-0.5 hover:text-white"
+                    onClick={() => setDraft({ ...draft, endMs: Math.min(video.durationMs || draft.endMs + 500, draft.endMs + 500) })}
+                    title="Move end +0.5s"
+                  >
+                    Out +0.5s
+                  </button>
+                </div>
               </div>
               <Trimmer
                 startMs={draft.startMs}
@@ -432,14 +493,69 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
           <div className="card flex flex-wrap items-center gap-2 p-3 text-sm">
             <span className="text-muted">Mark:</span>
             <button className="btn-ghost" onClick={() => setMarkIn(Math.round(player.current?.time() ?? 0))}>
-              In [I] {markIn !== null && <span className="font-mono text-xs">{fmtTime(markIn, true)}</span>}
+              In [I]{" "}
+              {markIn !== null && (
+                <span
+                  className="font-mono text-xs text-accent underline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seek(markIn);
+                  }}
+                  title="Jump to In mark"
+                >
+                  {fmtTime(markIn, true)}
+                </span>
+              )}
             </button>
             <button className="btn-ghost" onClick={() => setMarkOut(Math.round(player.current?.time() ?? 0))}>
-              Out [O] {markOut !== null && <span className="font-mono text-xs">{fmtTime(markOut, true)}</span>}
+              Out [O]{" "}
+              {markOut !== null && (
+                <span
+                  className="font-mono text-xs text-accent underline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seek(markOut);
+                  }}
+                  title="Jump to Out mark"
+                >
+                  {fmtTime(markOut, true)}
+                </span>
+              )}
             </button>
+            {(markIn !== null || markOut !== null) && (
+              <button
+                type="button"
+                className="btn-ghost px-2 text-xs text-muted hover:text-white"
+                onClick={() => {
+                  setMarkIn(null);
+                  setMarkOut(null);
+                }}
+                title="Clear In/Out marks"
+              >
+                <X size={13} />
+              </button>
+            )}
             <button className="btn-primary" disabled={!marks} onClick={() => marks && createClip(marks.s, marks.e)}>
               <Plus size={14} /> Create clip
             </button>
+            <div className="flex items-center gap-1 border-l border-line pl-2">
+              <span className="text-xs text-muted">Quick:</span>
+              {[15_000, 30_000].map((len) => (
+                <button
+                  key={len}
+                  type="button"
+                  className="btn-ghost px-2 py-1 text-xs"
+                  onClick={() => {
+                    const start = Math.round(player.current?.time() ?? 0);
+                    const end = video.durationMs > 0 ? Math.min(video.durationMs, start + len) : start + len;
+                    if (end - start >= 500) void createClip(start, end);
+                  }}
+                  title={`Create a ${len / 1000}s clip starting at the current playhead`}
+                >
+                  +{len / 1000}s
+                </button>
+              ))}
+            </div>
             <span className="ml-auto hidden text-xs text-muted xl:inline">Space play/pause · ←/→ 2s · Shift+←/→ 0.1s</span>
           </div>
         </div>
@@ -568,6 +684,40 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                 </button>
                 {suggestOpts.open && suggest.status !== "running" && (
                   <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {SUGGEST_PRESETS.map((p) => {
+                        const active = suggestOpts.instructions.includes(p.prompt);
+                        return (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() => {
+                              const cur = suggestOpts.instructions.trim();
+                              if (active) {
+                                const next = cur
+                                  .split(/\n+/)
+                                  .filter((line) => line.trim() !== p.prompt)
+                                  .join("\n");
+                                setSuggestOpts({ ...suggestOpts, instructions: next });
+                              } else {
+                                setSuggestOpts({
+                                  ...suggestOpts,
+                                  instructions: cur ? `${cur}\n${p.prompt}` : p.prompt,
+                                });
+                              }
+                            }}
+                            className={cn(
+                              "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
+                              active
+                                ? "border-accent bg-accent/20 text-white"
+                                : "border-line bg-panel2 text-muted hover:border-accent/60 hover:text-white",
+                            )}
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                     <textarea
                       className="input min-h-16"
                       placeholder="Optional: what to look for (e.g. funny moments, key insights about pricing)"
@@ -605,29 +755,49 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                   const ready = detailsReady(c);
                   return (
                     <li key={c.id}>
-                      <button
-                        className="w-full rounded-lg border border-line bg-panel2/50 p-3 text-left transition-colors hover:border-accent/60 hover:bg-panel2"
-                        onClick={() => selectClip(c.id)}
-                      >
-                        <div className="flex items-start gap-2">
-                          <div className="min-w-0 flex-1 text-sm font-semibold leading-snug">{c.title || "Untitled clip"}</div>
-                          <StatusBadge status={c.status} />
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted">
-                          <span className="font-mono">
-                            {fmtTime(c.startMs)}–{fmtTime(c.endMs)} · {((c.endMs - c.startMs) / 1000).toFixed(0)}s · {c.aspect}
-                          </span>
-                          {c.source === "ai" && <span className="text-violet-300">★ {Math.round(c.aiScore)}</span>}
-                          <span
-                            className={cn("ml-auto rounded-full px-2 py-0.5", ready ? "bg-emerald-500/15 text-emerald-300" : "bg-line/60 text-muted")}
-                            title={ready ? "Title, description and hashtags are filled in" : "Add title, description and hashtags in Details"}
-                          >
-                            Details {ready ? "ready" : "missing"}
-                          </span>
-                          <PublishPill st={pubStates[c.id]} />
-                        </div>
-                        {(c.status === "rendering" || c.status === "queued") && <ProgressBar value={c.progress} className="mt-2" />}
-                      </button>
+                      <div className="group relative w-full rounded-lg border border-line bg-panel2/50 p-3 text-left transition-colors hover:border-accent/60 hover:bg-panel2">
+                        <button
+                          type="button"
+                          className="w-full text-left"
+                          onClick={() => selectClip(c.id)}
+                        >
+                          <div className="flex items-start gap-2 pr-6">
+                            <div className="min-w-0 flex-1 text-sm font-semibold leading-snug">{c.title || "Untitled clip"}</div>
+                            <StatusBadge status={c.status} />
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted">
+                            <span className="font-mono">
+                              {fmtTime(c.startMs)}–{fmtTime(c.endMs)} · {((c.endMs - c.startMs) / 1000).toFixed(0)}s · {c.aspect}
+                            </span>
+                            {c.source === "ai" && <span className="text-violet-300">★ {Math.round(c.aiScore)}</span>}
+                            <span
+                              className={cn("ml-auto rounded-full px-2 py-0.5", ready ? "bg-emerald-500/15 text-emerald-300" : "bg-line/60 text-muted")}
+                              title={ready ? "Title, description and hashtags are filled in" : "Add title, description and hashtags in Details"}
+                            >
+                              Details {ready ? "ready" : "missing"}
+                            </span>
+                            <PublishPill st={pubStates[c.id]} />
+                          </div>
+                          {(c.status === "rendering" || c.status === "queued") && <ProgressBar value={c.progress} className="mt-2" />}
+                        </button>
+                        <button
+                          type="button"
+                          className="absolute right-2 top-2.5 rounded p-1 text-muted opacity-0 transition hover:bg-red-950/60 hover:text-red-300 group-hover:opacity-100"
+                          title="Delete / dismiss clip"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await api.deleteClip(c.id);
+                              setClips((cs) => cs.filter((x) => x.id !== c.id));
+                              if (selectedId === c.id) setSelectedId(null);
+                            } catch (err) {
+                              setError((err as Error).message);
+                            }
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
