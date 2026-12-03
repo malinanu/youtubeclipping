@@ -99,6 +99,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${WEB_PORT:-13000}:3000"
+    depends_on:
+      api: { condition: service_healthy }
     logging: *logging
 
   # Generates YouTube PO tokens so yt-dlp looks less like a bot from datacenter IPs.
