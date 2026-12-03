@@ -19,7 +19,9 @@ const HOP_BY_HOP = new Set([
 ]);
 
 function proxy(req: NextRequest): Promise<Response> {
-  const base = process.env.API_INTERNAL_URL || "http://localhost:8080";
+  const base =
+    process.env.API_INTERNAL_URL ||
+    (process.env.NODE_ENV === "production" ? "http://api:8080" : "http://localhost:8080");
   const target = new URL(req.nextUrl.pathname + req.nextUrl.search, base);
   const client = target.protocol === "https:" ? https : http;
   const isSSE = req.nextUrl.pathname === "/api/events";
@@ -60,9 +62,10 @@ function proxy(req: NextRequest): Promise<Response> {
     });
 
     upstreamReq.on("error", (err) => {
+      const msg = err.message || (err as NodeJS.ErrnoException).code || String(err);
       resolve(
         Response.json(
-          { error: `API proxy error: ${err.message}` },
+          { error: `API proxy error (${target.origin}): ${msg}` },
           { status: 502 },
         ),
       );
