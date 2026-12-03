@@ -107,5 +107,14 @@ func parseMeta(s string) (*Meta, error) {
 		m.Title = string(r[:100])
 	}
 	m.Description = strings.TrimSpace(m.Description)
+	if m.Title == "" && m.Description == "" {
+		return nil, errors.New("AI returned empty details — try again or check your AI model in Settings")
+	}
+	if m.Hashtags == nil {
+		m.Hashtags = []string{}
+	}
+	if m.Tags == nil {
+		m.Tags = []string{}
+	}
 	return &m, nil
 }

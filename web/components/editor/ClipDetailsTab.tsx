@@ -28,10 +28,16 @@ export function detailsReady(c: Pick<Clip, "title" | "description" | "meta">): b
   return c.title.trim().length > 0 && c.description.trim().length > 0 && c.meta.hashtags.length > 0;
 }
 
-export function ClipDetailsTab({ draft, set }: { draft: Clip; set: (p: Partial<Clip>) => void }) {
+export function ClipDetailsTab({
+  draft,
+  set,
+}: {
+  draft: Clip;
+  set: (p: Partial<Clip> | ((prev: Clip) => Partial<Clip>)) => void;
+}) {
   const [ai, setAi] = useState<{ busy: boolean; error: string; confirm: boolean }>({ busy: false, error: "", confirm: false });
   const meta = draft.meta;
-  const setMeta = (p: Partial<ClipMeta>) => set({ meta: { ...meta, ...p } });
+  const setMeta = (p: Partial<ClipMeta>) => set((prev) => ({ meta: { ...prev.meta, ...p } }));
   const titleLen = charCount(draft.title);
   const tagLen = tagsLength(meta.tags);
   const hasText = draft.title.trim() || draft.description.trim() || meta.tags.length > 0;
@@ -41,7 +47,23 @@ export function ClipDetailsTab({ draft, set }: { draft: Clip; set: (p: Partial<C
     setAi({ busy: true, error: "", confirm: false });
     try {
       const m = await api.generateMeta(draft.id, { startMs: draft.startMs, endMs: draft.endMs, title: draft.title });
-      set({ title: m.title, description: m.description, meta: { ...meta, hashtags: m.hashtags, tags: m.tags } });
+      if (!m?.title?.trim() && !m?.description?.trim()) {
+        setAi({
+          busy: false,
+          error: "AI returned empty details. Check your AI provider/model in Settings or try again.",
+          confirm: false,
+        });
+        return;
+      }
+      set((prev) => ({
+        title: m.title?.trim() ? m.title : prev.title,
+        description: m.description?.trim() ? m.description : prev.description,
+        meta: {
+          ...prev.meta,
+          hashtags: Array.isArray(m.hashtags) ? m.hashtags : prev.meta.hashtags,
+          tags: Array.isArray(m.tags) ? m.tags : prev.meta.tags,
+        },
+      }));
       setAi({ busy: false, error: "", confirm: false });
     } catch (e) {
       setAi({ busy: false, error: (e as Error).message, confirm: false });

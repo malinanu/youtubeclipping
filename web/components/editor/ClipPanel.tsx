@@ -95,7 +95,7 @@ export function ClipPanel({
   styles: CaptionStyle[];
   transcriptWords: Word[];
   playhead: () => number;
-  onDraft: (c: Clip) => void;
+  onDraft: (c: Clip | ((prev: Clip | null) => Clip | null)) => void;
   onSaved: (c: Clip) => void;
   onDeleted: (id: string) => void;
   onPlay: (s: number, e: number) => void;
@@ -129,7 +129,8 @@ export function ClipPanel({
   };
   const dirty = isDirty(draft, saved);
   const [whyOpen, setWhyOpen] = useState(false);
-  const set = (patch: Partial<Clip>) => onDraft({ ...draft, ...patch });
+  const set = (patch: Partial<Clip> | ((prev: Clip) => Partial<Clip>)) =>
+    onDraft((prev) => (prev ? { ...prev, ...(typeof patch === "function" ? patch(prev) : patch) } : prev));
   const rendering = saved.status === "queued" || saved.status === "rendering";
   const tracked = (saved.cropTrack?.length ?? 0) > 0;
   const trackBusy = track.status === "queued" || track.status === "running";
